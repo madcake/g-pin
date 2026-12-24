@@ -67,6 +67,7 @@ cargo test
 ```text
 ├── .github/workflows/
 │   ├── ci.yml                 # PR & branch CI (check, clippy, test, macOS/Windows builds)
+│   ├── pr-merge.yml           # Post-merge PR verification, build artifacts & checksum summary
 │   └── release.yml            # Tag/manual release workflow (builds + SHA256SUMS + GitHub Release)
 ├── assets/                    # App icons (.png, .icns, .ico), Info.plist, Windows .rc
 ├── build.rs                   # Embeds Windows application icon resource

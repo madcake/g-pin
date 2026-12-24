@@ -1,0 +1,192 @@
+name: PR Merge
+
+on:
+  pull_request:
+    branches: [main, master]
+    types: [closed]
+
+concurrency:
+  group: pr-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify-merged:
+    name: Verify (${{ matrix.name }})
+    if: github.event.pull_request.merged == true
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: macOS
+            os: macos-latest
+          - name: Windows
+            os: windows-latest
+
+    steps:
+      - name: Checkout merged base branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.base_ref }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test
+
+      - name: Run cargo check
+        run: cargo check --locked --all-targets
+
+      - name: Run clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test --locked
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    needs: verify-merged
+    if: github.event.pull_request.merged == true
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x86_64
+            target: x86_64-apple-darwin
+
+    steps:
+      - name: Checkout merged base branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.base_ref }}
+
+      - name: Install Rust toolchain (${{ matrix.target }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-${{ matrix.target }}
+
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package macOS .app bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_DIR="dist/Grab Pinterest.app"
+          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" dist
+          cp "target/${{ matrix.target }}/release/grab-pinterest" "$APP_DIR/Contents/MacOS/grab-pinterest"
+          chmod +x "$APP_DIR/Contents/MacOS/grab-pinterest"
+          cp assets/Info.plist "$APP_DIR/Contents/Info.plist"
+          cp assets/AppIcon.icns "$APP_DIR/Contents/Resources/AppIcon.icns"
+          ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "dist/grab-pinterest-macos-${{ matrix.arch }}.zip"
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-${{ github.event.pull_request.number }}-macos-${{ matrix.arch }}
+          path: dist/grab-pinterest-macos-${{ matrix.arch }}.zip
+
+  build-windows:
+    name: Build Windows (x86_64)
+    needs: verify-merged
+    if: github.event.pull_request.merged == true
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout merged base branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.base_ref }}
+
+      - name: Install Rust toolchain (x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-x86_64-pc-windows-msvc
+
+      - name: Build release binary
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+
+      - name: Package Windows release archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "dist\grab-pinterest-windows-x86_64" | Out-Null
+          Copy-Item "target\x86_64-pc-windows-msvc\release\grab-pinterest.exe" "dist\grab-pinterest-windows-x86_64\grab-pinterest.exe"
+          Compress-Archive -Path "dist\grab-pinterest-windows-x86_64" -DestinationPath "dist\grab-pinterest-windows-x86_64.zip" -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-${{ github.event.pull_request.number }}-windows-x86_64
+          path: dist/grab-pinterest-windows-x86_64.zip
+
+  summarize-merge:
+    name: Summarize Merged PR Build
+    needs: [build-macos, build-windows]
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download merged PR artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: merged-artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums and report
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.base_ref }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          cd merged-artifacts
+          sha256sum grab-pinterest-*.zip > SHA256SUMS.txt
+
+          {
+            echo "### Merged PR #$PR_NUMBER Build Summary"
+            echo ""
+            echo "- **Base branch:** \`$BASE_REF\`"
+            echo "- **Merge commit:** \`$MERGE_SHA\`"
+            echo "- **Workflow run:** $RUN_URL"
+            echo ""
+            echo "**SHA256 Checksums:**"
+            echo '```'
+            cat SHA256SUMS.txt
+            echo '```'
+          } > summary.md
+
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
+
+          if gh pr comment "$PR_NUMBER" --repo "${{ github.repository }}" --body-file summary.md >/dev/null 2>&1; then
+            echo "Posted merge build summary to PR #$PR_NUMBER"
+          else
+            echo "Skipping PR comment (insufficient token permissions or fork PR)"
+          fi

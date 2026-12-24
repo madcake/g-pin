@@ -32,6 +32,7 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
     let rc_path = manifest_dir.join("assets/windows_icon.rc");
     let plist_path = manifest_dir.join("assets/Info.plist");
     let ci_workflow_path = manifest_dir.join(".github/workflows/ci.yml");
+    let pr_merge_workflow_path = manifest_dir.join(".github/workflows/pr-merge.yml");
     let release_workflow_path = manifest_dir.join(".github/workflows/release.yml");
 
     let icns_bytes = std::fs::read(&icns_path).expect("assets/AppIcon.icns must exist");
@@ -72,6 +73,24 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
         assert!(
             ci_workflow.contains(required),
             "CI workflow must contain {required}"
+        );
+    }
+
+    let pr_merge_workflow = std::fs::read_to_string(&pr_merge_workflow_path)
+        .expect(".github/workflows/pr-merge.yml must exist");
+    for required in [
+        "types: [closed]",
+        "github.event.pull_request.merged == true",
+        "Swatinem/rust-cache@v2",
+        "cargo test --locked",
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "SHA256SUMS.txt",
+    ] {
+        assert!(
+            pr_merge_workflow.contains(required),
+            "PR merge workflow must contain {required}"
         );
     }
 
