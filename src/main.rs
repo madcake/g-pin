@@ -3,6 +3,7 @@ mod cache;
 mod models;
 mod state;
 mod ui;
+mod pinterest_api;
 
 use crate::state::*;
 use crate::ui::details_view::render_details_panel;
@@ -25,8 +26,8 @@ impl Render for PinterestApp {
             .id("pinterest-root")
             .key_context("PinterestViewer")
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|this, _: &MoveDown, window, cx| this.navigate_feed(1, window, cx)))
-            .on_action(cx.listener(|this, _: &MoveUp, window, cx| this.navigate_feed(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.navigate_feed(1, cx)))
+            .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.navigate_feed(-1, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, _, cx| {
                 if let Some(idx) = this.active_tab_idx {
                     this.close_tab(idx, cx);
@@ -68,7 +69,6 @@ impl Render for PinterestApp {
                         // 240.0 — фиксированная ширина 1-й колонки
                         let max_col2 = (win_width - 240.0 - 340.0).max(260.0);
                         this.col2_width = (f32::from(event.position.x) - 240.0).clamp(260.0, max_col2);
-                        this.sync_feed_list(cx);
                         cx.notify();
                     } else {
                         this.is_resizing_details = false;

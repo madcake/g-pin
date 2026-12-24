@@ -117,7 +117,7 @@ impl PinterestApp {
 
         tab.is_loading_recs = true;
         let pin_id = tab.pin.id.clone();
-        let query = tab.pin.display_title(true);
+        let query = tab.pin.board.clone();
         let bm = tab.rec_bookmark.clone();
         let rt = self.rt.clone();
         cx.notify();

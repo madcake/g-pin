@@ -154,67 +154,6 @@ impl PinterestClient {
         Ok((parse_pin_list(results, "Рекомендации"), next_bookmark))
     }
 
-    pub async fn repin(&self, board_id: &str, pin_id: &str) -> Result<()> {
-        let data_param = json!({
-            "options": {
-                "board_id": board_id,
-                "pin_id": pin_id
-            },
-            "context": {}
-        });
-
-        let res = self
-            .http
-            .post("https://pinterest.com")
-            .form(&[
-                ("source_url", format!("/pin/{}/", pin_id)),
-                ("data", data_param.to_string()),
-            ])
-            .send()
-            .await?;
-
-        if !res.status().is_success() {
-            return Err(anyhow!("Ошибка репина: HTTP {}", res.status()));
-        }
-        Ok(())
-    }
-
-    pub async fn create_pin_from_url(
-        &self,
-        board_id: &str,
-        image_url: &str,
-        title: &str,
-        description: &str,
-        link: &str,
-    ) -> Result<()> {
-        let data_param = json!({
-            "options": {
-                "board_id": board_id,
-                "image_url": image_url,
-                "title": title,
-                "description": description,
-                "link": link,
-                "method": "scraped"
-            },
-            "context": {}
-        });
-
-        let res = self
-            .http
-            .post("https://pinterest.com")
-            .form(&[
-                ("source_url", "/".to_string()),
-                ("data", data_param.to_string()),
-            ])
-            .send()
-            .await?;
-
-        if !res.status().is_success() {
-            return Err(anyhow!("Ошибка создания пина: HTTP {}", res.status()));
-        }
-        Ok(())
-    }
-
     pub async fn download_cached_image(&self, url: &str) -> Result<PathBuf> {
         let path = self.cache.image_path_for_url(url);
         if path.exists() {
