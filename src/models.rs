@@ -60,9 +60,15 @@ pub struct OpenPinTab {
     pub pin: PinData,
     pub preview_path: Option<PathBuf>,
     pub orig_path: Option<PathBuf>,
+    pub image_size: Option<(u32, u32)>,
     pub is_loading_orig: bool,
+    pub zoom: f32,
+    pub pan_x: f32,
+    pub pan_y: f32,
+    pub drag_anchor: Option<(f32, f32)>,
     pub recommendations: Vec<(PinData, Option<PathBuf>)>,
     pub rec_bookmark: Option<String>,
     pub is_loading_recs: bool,
     pub repin_status: Option<String>,
 }
+

@@ -4,7 +4,8 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-#gpui = { git = "https://github.com", package = "gpui" }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+gpui-kit = "1.1.0"
 reqwest = { version = "0.12", features = ["json", "cookies", "multipart", "gzip", "brotli", "deflate", "rustls-tls"], default-features = false }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }

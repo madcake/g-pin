@@ -1,163 +1,93 @@
 use crate::models::FeedType;
 use crate::state::PinterestApp;
-use gpui::*;
+use gpui_kit::component::button::*;
+use gpui_kit::component::input::Input;
+use gpui_kit::component::select::Select;
+use gpui_kit::component::*;
+use gpui_kit::*;
 
 pub fn render_controls(app: &PinterestApp, cx: &mut Context<PinterestApp>) -> impl IntoElement {
-    let board_label = app
-        .boards
-        .get(app.selected_board_idx)
-        .map(|b| format!("Доска: {} ({}) ▾", b.name, b.pin_count))
-        .unwrap_or_else(|| "Доски не загружены".to_string());
-
     let mode_label = match app.feed_type {
-        FeedType::BoardPins => "Режим: Пины доски ⇄",
-        FeedType::Recommendations => "Режим: Рекомендации ⇄",
+        FeedType::BoardPins => "Пины доски",
+        FeedType::Recommendations => "Рекомендации",
     };
 
     div()
-        .flex()
-        .flex_col()
+        .v_flex()
         .gap_2()
         .p_3()
-        .bg(rgb(0xf8f9fa))
+        .bg(cx.theme().secondary)
         .border_b_1()
-        .border_color(rgb(0xe0e0e0))
-        // Строка 1: Поля авторизации (Username + Cookie) и кнопка входа
+        .border_color(cx.theme().border)
         .child(
             div()
-                .flex()
-                .flex_row()
-                .items_center()
+                .h_flex()
                 .gap_2()
-                .child(div().w(px(170.0)).child(app.username_field.clone()))
-                .child(div().flex_1().child(app.cookie_field.clone()))
+                .child(div().w(px(160.0)).child(Input::new(&app.username_input).small()))
+                .child(div().flex_1().child(Input::new(&app.cookie_input).small()))
                 .child(
-                    div()
-                        .px_3()
-                        .py_1()
-                        .rounded_md()
-                        .bg(rgb(0xe60023))
-                        .text_color(rgb(0xffffff))
-                        .text_sm()
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| this.login(cx)),
-                        )
-                        .child("Войти"),
+                    Button::new("btn-login")
+                        .primary()
+                        .small()
+                        .label("Войти")
+                        .on_click(cx.listener(|this, _, window, cx| this.login(window, cx))),
                 ),
         )
-        // Строка 2: Выбор доски, режима и кнопки действий
         .child(
             div()
-                .flex()
+                .h_flex()
                 .flex_wrap()
-                .items_center()
                 .gap_2()
-                // Селектор доски
                 .child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(0xcccccc))
-                        .bg(rgb(0xffffff))
-                        .text_sm()
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                if !this.boards.is_empty() {
-                                    this.selected_board_idx =
-                                        (this.selected_board_idx + 1) % this.boards.len();
-                                    cx.notify();
-                                }
-                            }),
-                        )
-                        .child(board_label),
+                    div().w(px(230.0)).child(
+                        Select::new(&app.board_select)
+                            .small()
+                            .placeholder("Выберите доску"),
+                    ),
                 )
-                // Переключатель режима (Пины доски / Рекомендации)
                 .child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(0xcccccc))
-                        .bg(rgb(0xffffff))
-                        .text_sm()
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.feed_type = match this.feed_type {
-                                    FeedType::BoardPins => FeedType::Recommendations,
-                                    FeedType::Recommendations => FeedType::BoardPins,
-                                };
-                                cx.notify();
-                            }),
-                        )
-                        .child(mode_label),
+                    Button::new("btn-mode")
+                        .outline()
+                        .small()
+                        .label(mode_label)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.feed_type = match this.feed_type {
+                                FeedType::BoardPins => FeedType::Recommendations,
+                                FeedType::Recommendations => FeedType::BoardPins,
+                            };
+                            cx.notify();
+                        })),
                 )
-                // Кнопка «Показать»
                 .child(
-                    div()
-                        .px_3()
-                        .py_1()
-                        .rounded_md()
-                        .bg(rgb(0x111111))
-                        .text_color(rgb(0xffffff))
-                        .text_sm()
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| this.start_new_feed(false, cx)),
-                        )
-                        .child("Показать"),
+                    Button::new("btn-show")
+                        .primary()
+                        .small()
+                        .label("Показать")
+                        .on_click(cx.listener(|this, _, _, cx| this.start_new_feed(false, cx))),
                 )
-                // Кнопка сброса кэша доски «↻»
                 .child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(0xcccccc))
-                        .bg(rgb(0xffffff))
-                        .text_sm()
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| this.start_new_feed(true, cx)),
-                        )
-                        .child("↻"),
+                    Button::new("btn-refresh")
+                        .outline()
+                        .small()
+                        .icon(IconName::RefreshCw)
+                        .on_click(cx.listener(|this, _, _, cx| this.start_new_feed(true, cx))),
                 )
-                // Кнопка открытия модального окна добавления пина
                 .child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(rgb(0xe60023))
-                        .text_color(rgb(0xffffff))
-                        .text_sm()
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.show_add_modal = !this.show_add_modal;
-                                cx.notify();
-                            }),
-                        )
-                        .child("+ Пин"),
+                    Button::new("btn-add-pin")
+                        .danger()
+                        .small()
+                        .icon(IconName::Plus)
+                        .label("Пин")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_add_modal = !this.show_add_modal;
+                            cx.notify();
+                        })),
                 ),
         )
-        // Строка 3: Текстовый статус
         .child(
             div()
                 .text_xs()
-                .text_color(rgb(0x555555))
+                .text_color(cx.theme().muted_foreground)
                 .child(app.status_text.clone()),
         )
 }

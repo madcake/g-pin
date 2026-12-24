@@ -1,12 +1,24 @@
 use super::PinterestApp;
 use crate::models::FeedType;
-use gpui::{Context, ScrollStrategy};
+use gpui_kit::*;
 
 impl PinterestApp {
+    pub fn select_board(&mut self, board_id: String, cx: &mut Context<Self>) {
+        if self.selected_board_id.as_deref() == Some(board_id.as_str()) && !self.feed_items.is_empty()
+        {
+            return;
+        }
+        self.selected_board_id = Some(board_id);
+        self.start_new_feed(false, cx);
+    }
+
     pub fn start_new_feed(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
-        let Some(board) = self.boards.get(self.selected_board_idx).cloned() else {
+        let Some(board) = self.selected_board() else {
+            self.status_text = "Выберите доску в левой колонке.".into();
+            cx.notify();
             return;
         };
+
         if force_refresh {
             self.cache.clear_feed(&board.id, self.feed_type.as_str());
         }
@@ -23,15 +35,12 @@ impl PinterestApp {
         if self.is_loading_feed || !self.has_more {
             return;
         }
-        let (Some(client), Some(board)) = (
-            self.client.clone(),
-            self.boards.get(self.selected_board_idx).cloned(),
-        ) else {
+        let (Some(client), Some(board)) = (self.client.clone(), self.selected_board()) else {
             return;
         };
 
         self.is_loading_feed = true;
-        self.status_text = format!("Загрузка пинов (показано: {})...", self.feed_items.len());
+        self.status_text = format!("Загрузка: {}...", board.name);
         cx.notify();
 
         let feed_type = self.feed_type;
@@ -81,7 +90,7 @@ impl PinterestApp {
                         state.current_bookmark = next_bm;
                         state.cache_offset = new_offset;
                         state.has_more = has_more;
-                        state.status_text = format!("Показано пинов: {}", state.feed_items.len());
+                        state.status_text = format!("Показано: {}", state.feed_items.len());
                     }
                     Ok(Err(e)) => {
                         state.has_more = false;

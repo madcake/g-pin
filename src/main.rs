@@ -5,12 +5,11 @@ mod state;
 mod ui;
 
 use crate::state::*;
-use crate::ui::add_pin_modal::render_add_pin_modal;
-use crate::ui::controls::render_controls;
 use crate::ui::details_view::render_details_panel;
-use crate::ui::feed::render_feed;
-use gpui::prelude::FluentBuilder;
-use gpui::*;
+use crate::ui::feed::render_feed_column;
+use crate::ui::sidebar::render_sidebar;
+use gpui_kit::component::*;
+use gpui_kit::*;
 
 impl Focusable for PinterestApp {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -19,7 +18,9 @@ impl Focusable for PinterestApp {
 }
 
 impl Render for PinterestApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let win_width = f32::from(window.viewport_size().width);
+
         div()
             .id("pinterest-root")
             .key_context("PinterestViewer")
@@ -59,27 +60,60 @@ impl Render for PinterestApp {
                     this.close_tab(idx, cx);
                 }
             }))
+            .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
+            // Обработка ресайза 3-й колонки при перетаскивании разделителя
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                if this.is_resizing_details {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        // 240.0 — фиксированная ширина 1-й колонки
+                        let max_col2 = (win_width - 240.0 - 340.0).max(260.0);
+                        this.col2_width = (f32::from(event.position.x) - 240.0).clamp(260.0, max_col2);
+                        cx.notify();
+                    } else {
+                        this.is_resizing_details = false;
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.is_resizing_details {
+                        this.is_resizing_details = false;
+                        cx.notify();
+                    }
+                }),
+            )
+            .h_flex()
             .size_full()
-            .flex()
-            .flex_row()
-            .bg(rgb(0xffffff))
-            // Левая часть: панель управления + модальное окно нового пина + бесконечная лента
+            .bg(cx.theme().background)
+            // Колонка 1: Профиль / вход + список досок
+            .child(render_sidebar(self, cx))
+            // Колонка 2: Пины доски или рекомендации к доске
+            .child(render_feed_column(self, cx))
+            // Разделитель для ресайза ширины 3-й колонки
             .child(
                 div()
-                    .flex_1()
+                    .id("details-resize-handle")
+                    .w(px(6.0))
                     .h_full()
-                    .flex()
-                    .flex_col()
-                    .child(render_controls(self, cx))
-                    .when(self.show_add_modal, |col| {
-                        col.child(render_add_pin_modal(self, cx))
+                    .flex_none()
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .bg(if self.is_resizing_details {
+                        cx.theme().primary
+                    } else {
+                        cx.theme().border
                     })
-                    .child(render_feed(self, cx)),
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.is_resizing_details = true;
+                            cx.notify();
+                        }),
+                    ),
             )
-            // Правая часть: панель вкладок открытых пинов
-            .when(!self.open_tabs.is_empty(), |root| {
-                root.child(render_details_panel(self, cx))
-            })
+            // Колонка 3: Детали изображения на всю оставшуюся ширину
+            .child(render_details_panel(self, cx))
     }
 }
 
@@ -89,35 +123,42 @@ fn main() {
     ));
     let rt_handle = rt.handle().clone();
 
-    gpui_platform::application().run(move |cx: &mut App| {
-        cx.bind_keys([
-            KeyBinding::new("down", MoveDown, Some("PinterestViewer")),
-            KeyBinding::new("up", MoveUp, Some("PinterestViewer")),
-            KeyBinding::new("cmd-w", CloseTab, Some("PinterestViewer")),
-            KeyBinding::new("ctrl-w", CloseTab, Some("PinterestViewer")),
-            KeyBinding::new("cmd-shift-w", CloseAllTabs, Some("PinterestViewer")),
-            KeyBinding::new("ctrl-shift-w", CloseAllTabs, Some("PinterestViewer")),
-            KeyBinding::new("ctrl-tab", NextTab, Some("PinterestViewer")),
-            KeyBinding::new("ctrl-shift-tab", PrevTab, Some("PinterestViewer")),
-            KeyBinding::new("cmd-r", RefreshBoard, Some("PinterestViewer")),
-            KeyBinding::new("f5", RefreshBoard, Some("PinterestViewer")),
-            KeyBinding::new("escape", EscapePressed, Some("PinterestViewer")),
-        ]);
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx: &mut App| {
+            gpui_kit::init(cx);
 
-        let bounds = Bounds::centered(None, size(px(1100.0), px(860.0)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            move |window, cx| {
-                cx.new(|cx| {
-                    let app = PinterestApp::new(rt_handle.clone(), cx);
-                    window.focus(&app.focus_handle, cx);
-                    app
-                })
-            },
-        )
-            .detach();
-    });
+            cx.bind_keys([
+                KeyBinding::new("cmd-q", Quit, None),
+                KeyBinding::new("ctrl-q", Quit, None),
+                KeyBinding::new("down", MoveDown, Some("PinterestViewer")),
+                KeyBinding::new("up", MoveUp, Some("PinterestViewer")),
+                KeyBinding::new("cmd-w", CloseTab, Some("PinterestViewer")),
+                KeyBinding::new("ctrl-w", CloseTab, Some("PinterestViewer")),
+                KeyBinding::new("cmd-shift-w", CloseAllTabs, Some("PinterestViewer")),
+                KeyBinding::new("ctrl-shift-w", CloseAllTabs, Some("PinterestViewer")),
+                KeyBinding::new("ctrl-tab", NextTab, Some("PinterestViewer")),
+                KeyBinding::new("ctrl-shift-tab", PrevTab, Some("PinterestViewer")),
+                KeyBinding::new("cmd-r", RefreshBoard, Some("PinterestViewer")),
+                KeyBinding::new("f5", RefreshBoard, Some("PinterestViewer")),
+                KeyBinding::new("escape", EscapePressed, Some("PinterestViewer")),
+            ]);
+
+            let bounds = Bounds::centered(None, size(px(1400.0), px(900.0)), cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| {
+                    cx.new(|cx| {
+                        let app = PinterestApp::new(rt_handle.clone(), window, cx);
+                        window.focus(&app.focus_handle, cx);
+                        app
+                    })
+                },
+            )
+                .detach_and_log_err(cx);
+        });
 }

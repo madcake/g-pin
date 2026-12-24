@@ -1,22 +1,24 @@
 use crate::state::PinterestApp;
-use crate::ui::text_input::TextInput;
-use gpui::*;
+use gpui_kit::component::button::*;
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::*;
+use gpui_kit::*;
 
 pub struct AddPinForm {
-    pub image_url: Entity<TextInput>,
-    pub title: Entity<TextInput>,
-    pub description: Entity<TextInput>,
-    pub link: Entity<TextInput>,
+    pub image_url: Entity<InputState>,
+    pub title: Entity<InputState>,
+    pub description: Entity<InputState>,
+    pub link: Entity<InputState>,
     pub is_submitting: bool,
 }
 
 impl AddPinForm {
-    pub fn new(cx: &mut App) -> Self {
+    pub fn new(window: &mut Window, cx: &mut App) -> Self {
         Self {
-            image_url: cx.new(|cx| TextInput::new("URL изображения (https://...)", false, cx)),
-            title: cx.new(|cx| TextInput::new("Название пина", false, cx)),
-            description: cx.new(|cx| TextInput::new("Описание пина", false, cx)),
-            link: cx.new(|cx| TextInput::new("Ссылка на источник (необязательно)", false, cx)),
+            image_url: cx.new(|cx| InputState::new(window, cx).placeholder("URL изображения (https://...)")),
+            title: cx.new(|cx| InputState::new(window, cx).placeholder("Название пина")),
+            description: cx.new(|cx| InputState::new(window, cx).placeholder("Описание пина")),
+            link: cx.new(|cx| InputState::new(window, cx).placeholder("Ссылка на источник (необязательно)")),
             is_submitting: false,
         }
     }
@@ -24,24 +26,21 @@ impl AddPinForm {
 
 pub fn render_add_pin_modal(app: &PinterestApp, cx: &mut Context<PinterestApp>) -> impl IntoElement {
     let board_name = app
-        .boards
-        .get(app.selected_board_idx)
-        .map(|b| b.name.clone())
+        .selected_board()
+        .map(|b| b.name)
         .unwrap_or_else(|| "Не выбрана".into());
 
     div()
-        .p_3()
-        .bg(rgb(0xfff8f8))
-        .border_b_1()
-        .border_color(rgb(0xe60023))
-        .flex()
-        .flex_col()
+        .v_flex()
         .gap_2()
+        .p_3()
+        .bg(cx.theme().popover)
+        .border_b_1()
+        .border_color(cx.theme().border)
         .child(
             div()
-                .flex()
+                .h_flex()
                 .justify_between()
-                .items_center()
                 .child(
                     div()
                         .text_sm()
@@ -49,45 +48,28 @@ pub fn render_add_pin_modal(app: &PinterestApp, cx: &mut Context<PinterestApp>) 
                         .child(format!("Новый пин в доску «{}»", board_name)),
                 )
                 .child(
-                    div()
-                        .text_xs()
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|state, _, _, cx| {
-                                state.show_add_modal = false;
-                                cx.notify();
-                            }),
-                        )
-                        .child("✕ Закрыть"),
+                    Button::new("btn-close-modal")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Close)
+                        .on_click(cx.listener(|state, _, _, cx| {
+                            state.show_add_modal = false;
+                            cx.notify();
+                        })),
                 ),
         )
-        .child(app.add_form.image_url.clone())
-        .child(app.add_form.title.clone())
-        .child(app.add_form.description.clone())
-        .child(app.add_form.link.clone())
+        .child(Input::new(&app.add_form.image_url).small())
+        .child(Input::new(&app.add_form.title).small())
+        .child(Input::new(&app.add_form.description).small())
+        .child(Input::new(&app.add_form.link).small())
         .child(
-            div()
-                .flex()
-                .justify_end()
-                .child(
-                    div()
-                        .px_3()
-                        .py_1()
-                        .rounded_md()
-                        .bg(rgb(0xe60023))
-                        .text_color(rgb(0xffffff))
-                        .text_sm()
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|state, _, _, cx| state.submit_new_pin(cx)),
-                        )
-                        .child(if app.add_form.is_submitting {
-                            "Публикация..."
-                        } else {
-                            "Опубликовать пин"
-                        }),
-                ),
+            div().h_flex().justify_end().child(
+                Button::new("btn-publish-pin")
+                    .danger()
+                    .small()
+                    .loading(app.add_form.is_submitting)
+                    .label("Опубликовать пин")
+                    .on_click(cx.listener(|state, _, window, cx| state.submit_new_pin(window, cx))),
+            ),
         )
 }

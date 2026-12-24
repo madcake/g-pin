@@ -7,8 +7,9 @@ use crate::api::PinterestClient;
 use crate::cache::AppCache;
 use crate::models::{Board, FeedType, OpenPinTab, PinData};
 use crate::ui::add_pin_modal::AddPinForm;
-use crate::ui::text_input::TextInput;
-use gpui::*;
+use gpui_kit::component::input::InputState;
+use gpui_kit::component::select::{SelectItem, SelectState};
+use gpui_kit::*;
 use std::path::PathBuf;
 
 actions!(
@@ -21,9 +22,29 @@ actions!(
         NextTab,
         PrevTab,
         RefreshBoard,
-        EscapePressed
+        EscapePressed,
+        Quit
     ]
 );
+
+
+#[derive(Clone, Debug)]
+pub struct BoardSelectItem {
+    pub board: Board,
+    pub label: SharedString,
+}
+
+impl SelectItem for BoardSelectItem {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.board.id
+    }
+}
 
 pub struct PinterestApp {
     pub cache: AppCache,
@@ -31,15 +52,17 @@ pub struct PinterestApp {
     pub rt: tokio::runtime::Handle,
     pub focus_handle: FocusHandle,
 
-    // Поля ввода авторизации
-    pub username_field: Entity<TextInput>,
-    pub cookie_field: Entity<TextInput>,
-    pub status_text: String,
+    // Колонка 1: Авторизация и список досок
+    pub username_input: Entity<InputState>,
+    pub cookie_input: Entity<InputState>,
+    pub is_editing_auth: bool,
     pub boards: Vec<Board>,
-    pub selected_board_idx: usize,
-    pub feed_type: FeedType,
+    pub selected_board_id: Option<String>,
+    pub boards_scroll_handle: ScrollHandle,
 
-    // Бесконечная лента
+    // Колонка 2: Лента пинов
+    pub status_text: String,
+    pub feed_type: FeedType,
     pub feed_items: Vec<(PinData, Option<PathBuf>)>,
     pub selected_feed_idx: Option<usize>,
     pub is_loading_feed: bool,
@@ -48,10 +71,12 @@ pub struct PinterestApp {
     pub has_more: bool,
     pub list_scroll_handle: UniformListScrollHandle,
 
-    // Правые вкладки
+    // Колонка 3: Детали пина (занимает всю оставшуюся ширину + ресайз)
+    pub col2_width: f32,
+    pub is_resizing_details: bool,
+    pub repin_board_select: Entity<SelectState<Vec<BoardSelectItem>>>,
     pub open_tabs: Vec<OpenPinTab>,
     pub active_tab_idx: Option<usize>,
-    pub repin_target_board_idx: usize,
     pub tab_bar_scroll: ScrollHandle,
 
     // Модальное окно добавления пина
@@ -60,22 +85,33 @@ pub struct PinterestApp {
 }
 
 impl PinterestApp {
-    pub fn new(rt: tokio::runtime::Handle, cx: &mut Context<Self>) -> Self {
+    pub fn new(rt: tokio::runtime::Handle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let cache = AppCache::new();
-        let username_field = cx.new(|cx| TextInput::new("Username (из URL)", false, cx));
-        let cookie_field = cx.new(|cx| TextInput::new("Вставьте Cookie (Cmd+V)", true, cx));
-        let add_form = AddPinForm::new(cx);
+        let username_input = cx.new(|cx| InputState::new(window, cx).placeholder("Username"));
+        let cookie_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Вставьте Cookie (Cmd+V)")
+                .masked(true)
+        });
+        let repin_board_select =
+            cx.new(|cx| SelectState::new(Vec::new(), None, window, cx).searchable(true));
+        let add_form = AddPinForm::new(window, cx);
+
+        let saved = cache.load_session();
+        let has_saved = saved.is_some();
 
         let mut app = Self {
             cache: cache.clone(),
             client: None,
             rt,
             focus_handle: cx.focus_handle(),
-            username_field: username_field.clone(),
-            cookie_field: cookie_field.clone(),
-            status_text: "Введите Username и вставьте Cookie (Cmd+V)".into(),
+            username_input: username_input.clone(),
+            cookie_input: cookie_input.clone(),
+            is_editing_auth: !has_saved,
             boards: Vec::new(),
-            selected_board_idx: 0,
+            selected_board_id: None,
+            boards_scroll_handle: ScrollHandle::new(),
+            status_text: "Введите Username и Cookie".into(),
             feed_type: FeedType::BoardPins,
             feed_items: Vec::new(),
             selected_feed_idx: None,
@@ -84,21 +120,32 @@ impl PinterestApp {
             cache_offset: 0,
             has_more: false,
             list_scroll_handle: UniformListScrollHandle::new(),
+            col2_width: 400.0,
+            is_resizing_details: false,
+            repin_board_select,
             open_tabs: Vec::new(),
             active_tab_idx: None,
-            repin_target_board_idx: 0,
             tab_bar_scroll: ScrollHandle::new(),
             show_add_modal: false,
             add_form,
         };
 
-        // Автовход при наличии сохранённой сессии в cred_root/rust_session.json
-        if let Some((user, cookie)) = cache.load_session() {
-            username_field.update(cx, |f, cx| f.set_text(user, cx));
-            cookie_field.update(cx, |f, cx| f.set_text(cookie, cx));
-            app.login(cx);
+        if let Some((user, cookie)) = saved {
+            username_input.update(cx, |s, cx| s.set_value(user, window, cx));
+            cookie_input.update(cx, |s, cx| s.set_value(cookie, window, cx));
+            app.login(window, cx);
         }
 
         app
+    }
+
+    pub fn selected_board(&self) -> Option<Board> {
+        let id = self.selected_board_id.as_ref()?;
+        self.boards.iter().find(|b| &b.id == id).cloned()
+    }
+
+    pub fn selected_repin_board(&self, cx: &App) -> Option<Board> {
+        let selected_id = self.repin_board_select.read(cx).selected_value()?;
+        self.boards.iter().find(|b| &b.id == selected_id).cloned()
     }
 }
