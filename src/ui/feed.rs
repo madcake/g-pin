@@ -1,8 +1,8 @@
 use crate::models::FeedType;
 use crate::state::PinterestApp;
 use crate::ui::add_pin_modal::render_add_pin_modal;
+use crate::ui::feed_delegate::render_feed_virtual_list;
 use gpui_kit::component::button::*;
-use gpui_kit::component::list::List;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -95,11 +95,5 @@ pub fn render_feed_column(app: &PinterestApp, cx: &mut Context<PinterestApp>) ->
         // --- Модалка добавления пина (если открыта) ---
         .when(app.show_add_modal, |col| col.child(render_add_pin_modal(app, cx)))
         // --- Бесконечная лента пинов ---
-        .child(
-            div()
-                .flex_1()
-                .w_full()
-                .min_h_0()
-                .child(List::new(&app.feed_list).p_2()),
-        )
+        .child(render_feed_virtual_list(app, cx))
 }

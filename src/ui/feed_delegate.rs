@@ -1,173 +1,210 @@
 use crate::models::PinData;
 use crate::state::PinterestApp;
-use gpui_kit::base::IndexPath;
-use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::path::PathBuf;
+use std::rc::Rc;
 
-pub struct FeedDelegate {
-    pub app: WeakEntity<PinterestApp>,
-    pub items: Vec<(PinData, Option<PathBuf>)>,
-    pub selected_index: Option<IndexPath>,
-    pub card_width: f32,
-    pub is_loading: bool,
-    pub has_more: bool,
+const CARD_PADDING_H: f32 = 16.0;
+const CARD_PADDING_V: f32 = 16.0;
+const CARD_GAP: f32 = 8.0;
+const TITLE_HEIGHT: f32 = 32.0;
+const CARD_MARGIN_V: f32 = 8.0;
+const DEFAULT_IMAGE_HEIGHT: f32 = 220.0;
+const LOADING_CARD_HEIGHT: f32 = 64.0;
+
+#[derive(Clone)]
+pub struct FeedItemEntry {
+    pub pin: PinData,
+    pub preview_path: Option<PathBuf>,
+    pub image_dims: Option<(u32, u32)>,
 }
 
-impl FeedDelegate {
-    pub fn new(app: WeakEntity<PinterestApp>, card_width: f32) -> Self {
+impl FeedItemEntry {
+    pub fn from_pin(pin: PinData, preview_path: Option<PathBuf>) -> Self {
+        let image_dims = preview_path
+            .as_ref()
+            .and_then(|p| image::image_dimensions(p).ok());
         Self {
-            app,
-            items: Vec::new(),
-            selected_index: None,
-            card_width,
-            is_loading: false,
-            has_more: false,
+            pin,
+            preview_path,
+            image_dims,
         }
+    }
+
+    pub fn image_height_for_width(&self, card_width: f32) -> f32 {
+        let img_w = (card_width - CARD_PADDING_H).max(1.0);
+        match self.image_dims {
+            Some((w, h)) if w > 0 && h > 0 => (img_w * (h as f32 / w as f32)).ceil(),
+            _ if self.preview_path.is_some() => DEFAULT_IMAGE_HEIGHT,
+            _ => 0.0,
+        }
+    }
+
+    pub fn card_height_for_width(&self, card_width: f32) -> f32 {
+        let img_h = self.image_height_for_width(card_width);
+        let gap = if img_h > 0.0 { CARD_GAP } else { 0.0 };
+        CARD_PADDING_V + img_h + gap + TITLE_HEIGHT + CARD_MARGIN_V
     }
 }
 
-impl ListDelegate for FeedDelegate {
-    type Item = ListItem;
-
-    fn items_count(&self, _section: usize, _cx: &App) -> usize {
-        self.items.len() + usize::from(self.is_loading)
+pub fn compute_feed_item_sizes(
+    items: &[FeedItemEntry],
+    card_width: f32,
+    is_loading: bool,
+) -> Rc<Vec<gpui_kit::Size<Pixels>>> {
+    let mut sizes = Vec::with_capacity(items.len() + usize::from(is_loading));
+    for item in items {
+        sizes.push(size(
+            px(card_width),
+            px(item.card_height_for_width(card_width)),
+        ));
     }
-
-    fn render_item(
-        &mut self,
-        ix: IndexPath,
-        _window: &mut Window,
-        cx: &mut Context<ListState<Self>>,
-    ) -> Option<Self::Item> {
-        if ix.row >= self.items.len() {
-            return Some(
-                ListItem::new(("feed-loading", ix.row))
-                    .disabled(true)
-                    .px_1()
-                    .py_1()
-                    .child(
-                        div()
-                            .w(px(self.card_width))
-                            .mx_auto()
-                            .p_4()
-                            .rounded_lg()
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .bg(cx.theme().secondary)
-                            .h_flex()
-                            .justify_center()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("⏳ Загрузка пинов..."),
-                    ),
-            );
-        }
-
-        let (pin, preview_path) = self.items[ix.row].clone();
-        let is_selected = self.selected_index == Some(ix);
-        let title = pin.display_title(true);
-
-        Some(
-            ListItem::new(("feed-pin", ix.row))
-                .px_1()
-                .py_1()
-                .rounded_lg()
-                .accessibility_label(title.clone())
-                .selected(is_selected)
-                .child(
-                    div()
-                        .w(px(self.card_width))
-                        .mx_auto()
-                        .p_2()
-                        .rounded_lg()
-                        .bg(if is_selected {
-                            cx.theme().accent
-                        } else {
-                            cx.theme().secondary
-                        })
-                        .border_2()
-                        .border_color(if is_selected {
-                            cx.theme().primary
-                        } else {
-                            cx.theme().border
-                        })
-                        .cursor_pointer()
-                        .child(
-                            div()
-                                .v_flex()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .w(px(self.card_width - 16.0))
-                                        .h(px(220.0))
-                                        .rounded_md()
-                                        .overflow_hidden()
-                                        .bg(cx.theme().background)
-                                        .when_some(preview_path, |el, path| {
-                                            el.child(
-                                                img(path)
-                                                    .w_full()
-                                                    .h_full()
-                                                    .object_fit(ObjectFit::Contain),
-                                            )
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .h(px(32.0))
-                                        .overflow_hidden()
-                                        .text_color(cx.theme().foreground)
-                                        .child(title),
-                                ),
-                        ),
-                ),
-        )
+    if is_loading {
+        sizes.push(size(px(card_width), px(LOADING_CARD_HEIGHT)));
     }
+    Rc::new(sizes)
+}
 
-    fn is_item_disabled(&self, ix: IndexPath, _cx: &App) -> bool {
-        ix.row >= self.items.len()
-    }
+pub fn render_feed_virtual_list(
+    app: &PinterestApp,
+    cx: &mut Context<PinterestApp>,
+) -> impl IntoElement {
+    let card_width = (app.col2_width - 32.0).max(220.0);
+    let item_sizes = compute_feed_item_sizes(&app.feed_items, card_width, app.is_loading_feed);
+    let selected_idx = app.selected_feed_idx;
 
-    fn render_empty(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<ListState<Self>>,
-    ) -> impl IntoElement {
-        div()
-            .size_full()
+    if app.feed_items.is_empty() && !app.is_loading_feed {
+        return div()
+            .flex_1()
+            .w_full()
+            .min_h_0()
             .v_flex()
             .items_center()
             .justify_center()
             .text_xs()
             .text_color(cx.theme().muted_foreground)
             .child("Нет пинов")
+            .into_any_element();
     }
 
-    fn set_selected_index(
-        &mut self,
-        ix: Option<IndexPath>,
-        _window: &mut Window,
-        cx: &mut Context<ListState<Self>>,
-    ) {
-        self.selected_index = ix;
-        cx.notify();
-    }
+    div()
+        .relative()
+        .flex_1()
+        .w_full()
+        .min_h_0()
+        .child(
+            gpui_kit::component::v_virtual_list(
+                cx.entity(),
+                "pins-feed",
+                item_sizes,
+                move |this, range: std::ops::Range<usize>, _window, cx| {
+                    if !this.is_loading_feed
+                        && this.has_more
+                        && range.end + 4 >= this.feed_items.len()
+                    {
+                        this.load_next_batch(cx);
+                    }
 
-    fn has_more(&self, _cx: &App) -> bool {
-        self.has_more && !self.is_loading
-    }
+                    range
+                        .map(|idx| {
+                            if idx >= this.feed_items.len() {
+                                return div()
+                                    .w_full()
+                                    .py_1()
+                                    .child(
+                                        div()
+                                            .w(px(card_width))
+                                            .mx_auto()
+                                            .p_4()
+                                            .rounded_lg()
+                                            .border_1()
+                                            .border_color(cx.theme().border)
+                                            .bg(cx.theme().secondary)
+                                            .h_flex()
+                                            .justify_center()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child("⏳ Загрузка пинов..."),
+                                    )
+                                    .into_any_element();
+                            }
 
-    fn load_more_threshold(&self) -> usize {
-        4
-    }
+                            let entry = &this.feed_items[idx];
+                            let pin = entry.pin.clone();
+                            let click_path = entry.preview_path.clone();
+                            let img_height = entry.image_height_for_width(card_width);
+                            let is_selected = selected_idx == Some(idx);
+                            let title = pin.display_title(true);
 
-    fn load_more(&mut self, _window: &mut Window, cx: &mut Context<ListState<Self>>) {
-        let _ = self.app.update(cx, |app, cx| {
-            app.load_next_batch(cx);
-        });
-    }
+                            div()
+                                .w_full()
+                                .py_1()
+                                .child(
+                                    div()
+                                        .w(px(card_width))
+                                        .mx_auto()
+                                        .p_2()
+                                        .rounded_lg()
+                                        .bg(if is_selected {
+                                            cx.theme().accent
+                                        } else {
+                                            cx.theme().secondary
+                                        })
+                                        .border_2()
+                                        .border_color(if is_selected {
+                                            cx.theme().primary
+                                        } else {
+                                            cx.theme().border
+                                        })
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |state, _, _, cx| {
+                                                state.selected_feed_idx = Some(idx);
+                                                state.open_pin_in_tab(
+                                                    pin.clone(),
+                                                    click_path.clone(),
+                                                    cx,
+                                                );
+                                            }),
+                                        )
+                                        .child(
+                                            div()
+                                                .v_flex()
+                                                .gap_2()
+                                                .when_some(
+                                                    entry.preview_path.clone(),
+                                                    |el, path| {
+                                                        el.child(
+                                                            img(path)
+                                                                .w(px(card_width - CARD_PADDING_H))
+                                                                .h(px(img_height))
+                                                                .rounded_md()
+                                                                .object_fit(ObjectFit::Contain),
+                                                        )
+                                                    },
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .h(px(TITLE_HEIGHT))
+                                                        .overflow_hidden()
+                                                        .text_color(cx.theme().foreground)
+                                                        .child(title),
+                                                ),
+                                        ),
+                                )
+                                .into_any_element()
+                        })
+                        .collect()
+                },
+            )
+            .track_scroll(&app.feed_scroll_handle)
+            .px_2(),
+        )
+        .child(Scrollbar::vertical(&app.feed_scroll_handle).viewport_from_layout())
+        .into_any_element()
 }

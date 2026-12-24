@@ -1,27 +1,9 @@
 use super::PinterestApp;
 use crate::models::FeedType;
-use gpui_kit::base::IndexPath;
+use crate::ui::feed_delegate::FeedItemEntry;
 use gpui_kit::*;
 
 impl PinterestApp {
-    pub fn sync_feed_list(&mut self, cx: &mut Context<Self>) {
-        let items = self.feed_items.clone();
-        let is_loading = self.is_loading_feed;
-        let has_more = self.has_more;
-        let card_width = (self.col2_width - 32.0).max(220.0);
-        let selected = self.selected_feed_idx.map(IndexPath::new);
-
-        self.feed_list.update(cx, |list, cx| {
-            let delegate = list.delegate_mut();
-            delegate.items = items;
-            delegate.is_loading = is_loading;
-            delegate.has_more = has_more;
-            delegate.card_width = card_width;
-            delegate.selected_index = selected;
-            cx.notify();
-        });
-    }
-
     pub fn select_board(&mut self, board_id: String, cx: &mut Context<Self>) {
         if self.selected_board_id.as_deref() == Some(board_id.as_str()) && !self.feed_items.is_empty()
         {
@@ -47,10 +29,8 @@ impl PinterestApp {
         self.current_bookmark = None;
         self.cache_offset = 0;
         self.has_more = true;
-        self.feed_list.update(cx, |list, _| {
-            list.scroll_handle().scroll_to_item(0, ScrollStrategy::Top);
-        });
-        self.sync_feed_list(cx);
+        self.feed_scroll_handle
+            .scroll_to_item(0, ScrollStrategy::Top);
         self.load_next_batch(cx);
     }
 
@@ -64,7 +44,6 @@ impl PinterestApp {
 
         self.is_loading_feed = true;
         self.status_text = format!("Загрузка: {}...", board.name);
-        self.sync_feed_list(cx);
         cx.notify();
 
         let feed_type = self.feed_type;
@@ -82,7 +61,7 @@ impl PinterestApp {
                         let mut loaded = Vec::with_capacity(end - offset);
                         for pin in &cached[offset..end] {
                             let path = client.download_cached_image(&pin.preview_url).await.ok();
-                            loaded.push((pin.clone(), path));
+                            loaded.push(FeedItemEntry::from_pin(pin.clone(), path));
                         }
                         return Ok((loaded, None, end, true));
                     }
@@ -99,7 +78,7 @@ impl PinterestApp {
                     let mut loaded = Vec::with_capacity(pins.len());
                     for pin in pins {
                         let path = client.download_cached_image(&pin.preview_url).await.ok();
-                        loaded.push((pin, path));
+                        loaded.push(FeedItemEntry::from_pin(pin, path));
                     }
                     let new_offset = offset + loaded.len();
                     Ok::<_, anyhow::Error>((loaded, next_bm, new_offset, has_more))
@@ -125,14 +104,13 @@ impl PinterestApp {
                         state.status_text = format!("Ошибка потока: {}", e);
                     }
                 }
-                state.sync_feed_list(cx);
                 cx.notify();
             });
         })
             .detach();
     }
 
-    pub fn navigate_feed(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn navigate_feed(&mut self, step: isize, cx: &mut Context<Self>) {
         if self.feed_items.is_empty() {
             return;
         }
@@ -141,12 +119,9 @@ impl PinterestApp {
             None => 0,
         };
         self.selected_feed_idx = Some(next);
-        self.feed_list.update(cx, |list, cx| {
-            list.set_selected_index(Some(IndexPath::new(next)), window, cx);
-            list.scroll_handle().scroll_to_item(next, ScrollStrategy::Center);
-            cx.notify();
-        });
-        let (pin, path) = self.feed_items[next].clone();
-        self.open_pin_in_tab(pin, path, cx);
+        self.feed_scroll_handle
+            .scroll_to_item(next, ScrollStrategy::Center);
+        let entry = self.feed_items[next].clone();
+        self.open_pin_in_tab(entry.pin, entry.preview_path, cx);
     }
 }
