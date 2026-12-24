@@ -36,10 +36,6 @@ impl ListDelegate for FeedDelegate {
         self.items.len() + usize::from(self.is_loading)
     }
 
-    fn is_item_disabled(&self, ix: IndexPath, _cx: &App) -> bool {
-        ix.row >= self.items.len()
-    }
-
     fn render_item(
         &mut self,
         ix: IndexPath,
@@ -130,6 +126,10 @@ impl ListDelegate for FeedDelegate {
                         ),
                 ),
         )
+    }
+
+    fn is_item_disabled(&self, ix: IndexPath, _cx: &App) -> bool {
+        ix.row >= self.items.len()
     }
 
     fn render_empty(
