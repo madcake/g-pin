@@ -13,36 +13,58 @@ fn endpoint_with_base(base_url: &str, resource: &str, action: &str) -> String {
     )
 }
 
-fn endpoint(resource: &str, action: &str) -> String {
-    endpoint_with_base("https://www.pinterest.com", resource, action)
+pub fn normalize_bookmark(bookmark: Option<&str>) -> Option<&str> {
+    bookmark
+        .map(str::trim)
+        .filter(|b| !b.is_empty() && *b != "-end-")
+}
+
+fn is_end_bookmark(bookmark: Option<&str>) -> bool {
+    bookmark.map(str::trim) == Some("-end-")
 }
 
 impl PinterestClient {
-    pub async fn fetch_boards(&self) -> Result<Vec<Board>> {
-        let data_param = json!({
-            "options": {
-                "username": self.username,
-                "page_size": 100,
-                "field_set_key": "detailed"
-            },
-            "context": {}
-        });
-
-        let source_url = format!("/{}/", self.username);
-        let url = endpoint("BoardsResource", "get");
-        let response = self
+    fn build_resource_get_request(
+        &self,
+        base_url: &str,
+        resource: &str,
+        action: &str,
+        source_url: &str,
+        options: Value,
+        context: Value,
+    ) -> Result<reqwest::Request> {
+        let data_param = json!({ "options": options, "context": context });
+        let url = endpoint_with_base(base_url, resource, action);
+        Ok(self
             .http
             .get(&url)
-            .query(&[
-                ("source_url", source_url),
-                ("data", data_param.to_string()),
-            ])
-            .send()
-            .await?;
+            .query(&[("source_url", source_url), ("data", &data_param.to_string())])
+            .build()?)
+    }
 
+    pub async fn fetch_boards(&self) -> Result<Vec<Board>> {
+        let options = json!({
+            "username": self.username,
+            "page_size": 100,
+            "field_set_key": "detailed"
+        });
+        let source_url = format!("/{}/", self.username);
+        let request = self.build_resource_get_request(
+            "https://www.pinterest.com",
+            "BoardsResource",
+            "get",
+            &source_url,
+            options,
+            json!({}),
+        )?;
 
+        let response = self.http.execute(request).await?;
         let status = response.status();
         let body = response.text().await?;
+        if !status.is_success() {
+            return Err(anyhow!("HTTP {} при загрузке досок", status));
+        }
+
         let resp: Value = serde_json::from_str(&body)
             .map_err(|_| anyhow!("HTTP {}: не JSON-ответ ({})", status, &body[..body.len().min(120)]))?;
 
@@ -62,35 +84,57 @@ impl PinterestClient {
             .collect())
     }
 
+    pub fn build_board_feed_request(
+        &self,
+        base_url: &str,
+        board_id: &str,
+        bookmark: Option<&str>,
+    ) -> Result<Option<reqwest::Request>> {
+        if is_end_bookmark(bookmark) {
+            return Ok(None);
+        }
+
+        let mut options = json!({
+            "board_id": board_id,
+            "page_size": 25,
+            "field_set_key": "react_grid_pin"
+        });
+        if let Some(bm) = normalize_bookmark(bookmark) {
+            options["bookmarks"] = json!([bm]);
+        }
+
+        Ok(Some(self.build_resource_get_request(
+            base_url,
+            "BoardFeedResource",
+            "get",
+            "/",
+            options,
+            json!({}),
+        )?))
+    }
+
     pub async fn fetch_board_feed(
         &self,
         board_id: &str,
         board_name: &str,
         bookmark: Option<String>,
     ) -> Result<(Vec<PinData>, Option<String>)> {
-        let mut options = json!({
-            "board_id": board_id,
-            "page_size": 25,
-            "field_set_key": "react_grid_pin"
-        });
-        if let Some(bm) = bookmark {
-            options["bookmarks"] = json!([bm]);
+        let Some(request) = self.build_board_feed_request(
+            "https://www.pinterest.com",
+            board_id,
+            bookmark.as_deref(),
+        )?
+        else {
+            return Ok((Vec::new(), None));
+        };
+
+        let response = self.http.execute(request).await?;
+        let status = response.status();
+        let body = response.text().await?;
+        if !status.is_success() {
+            return Err(anyhow!("HTTP {} при загрузке ленты доски", status));
         }
 
-        let data_param = json!({ "options": options, "context": {} });
-        let url = endpoint("BoardFeedResource", "get");
-        let response = self
-            .http
-            .get(&url)
-            .query(&[
-                ("source_url", "/".to_string()),
-                ("data", data_param.to_string()),
-            ])
-            .send()
-            .await?;
-
-
-        let body = response.text().await?;
         let resp: Value = serde_json::from_str(&body)
             .map_err(|e| anyhow!("Ошибка разбора ленты: {}", e))?;
 
@@ -150,23 +194,23 @@ impl PinterestClient {
         reset_bookmark: bool,
     ) -> Result<Option<reqwest::Request>> {
         let active_bookmark = if reset_bookmark { None } else { bookmark };
-        if active_bookmark.as_deref() == Some("-end-") {
+        if is_end_bookmark(active_bookmark.as_deref()) {
             return Ok(None);
         }
 
-        let options =
-            build_board_recommendations_options(board_id, page_size, active_bookmark.as_deref());
-        let data_param = json!({ "options": options, "context": Value::Null });
-        let url = endpoint_with_base(base_url, "BoardContentRecommendationResource", "get");
-        let request = self
-            .http
-            .get(&url)
-            .query(&[
-                ("source_url", "/".to_string()),
-                ("data", data_param.to_string()),
-            ])
-            .build()?;
-        Ok(Some(request))
+        let options = build_board_recommendations_options(
+            board_id,
+            page_size,
+            normalize_bookmark(active_bookmark.as_deref()),
+        );
+        Ok(Some(self.build_resource_get_request(
+            base_url,
+            "BoardContentRecommendationResource",
+            "get",
+            "/",
+            options,
+            Value::Null,
+        )?))
     }
 
     pub fn build_related_pin_feed_request(
@@ -176,22 +220,20 @@ impl PinterestClient {
         page_size: usize,
         bookmark: Option<&str>,
     ) -> Result<Option<reqwest::Request>> {
-        if bookmark == Some("-end-") {
+        if is_end_bookmark(bookmark) {
             return Ok(None);
         }
 
         let options = build_related_pin_feed_options(pin_id, page_size, bookmark);
-        let data_param = json!({ "options": options, "context": {} });
-        let url = endpoint_with_base(base_url, "RelatedPinFeedResource", "get");
-        let request = self
-            .http
-            .get(&url)
-            .query(&[
-                ("source_url", format!("/pin/{}/", pin_id)),
-                ("data", data_param.to_string()),
-            ])
-            .build()?;
-        Ok(Some(request))
+        let source_url = format!("/pin/{}/", pin_id);
+        Ok(Some(self.build_resource_get_request(
+            base_url,
+            "RelatedPinFeedResource",
+            "get",
+            &source_url,
+            options,
+            json!({}),
+        )?))
     }
 
     pub fn build_related_modules_request(
@@ -201,22 +243,20 @@ impl PinterestClient {
         page_size: usize,
         bookmark: Option<&str>,
     ) -> Result<Option<reqwest::Request>> {
-        if bookmark == Some("-end-") {
+        if is_end_bookmark(bookmark) {
             return Ok(None);
         }
 
         let options = build_related_modules_options(pin_id, page_size, bookmark);
-        let data_param = json!({ "options": options, "context": {} });
-        let url = endpoint_with_base(base_url, "RelatedModulesResource", "get");
-        let request = self
-            .http
-            .get(&url)
-            .query(&[
-                ("source_url", format!("/pin/{}/", pin_id)),
-                ("data", data_param.to_string()),
-            ])
-            .build()?;
-        Ok(Some(request))
+        let source_url = format!("/pin/{}/", pin_id);
+        Ok(Some(self.build_resource_get_request(
+            base_url,
+            "RelatedModulesResource",
+            "get",
+            &source_url,
+            options,
+            json!({}),
+        )?))
     }
 
     pub async fn related_pin_feed(
@@ -325,33 +365,57 @@ impl PinterestClient {
         }
     }
 
+    pub fn build_search_pins_request(
+        &self,
+        base_url: &str,
+        query: &str,
+        bookmark: Option<&str>,
+    ) -> Result<Option<reqwest::Request>> {
+        let trimmed_query = query.trim();
+        if trimmed_query.is_empty() || is_end_bookmark(bookmark) {
+            return Ok(None);
+        }
+
+        let mut options = json!({
+            "query": trimmed_query,
+            "scope": "pins",
+            "page_size": 25
+        });
+        if let Some(bm) = normalize_bookmark(bookmark) {
+            options["bookmarks"] = json!([bm]);
+        }
+
+        Ok(Some(self.build_resource_get_request(
+            base_url,
+            "BaseSearchResource",
+            "get",
+            "/search/pins/",
+            options,
+            json!({}),
+        )?))
+    }
+
     pub async fn search_pins(
         &self,
         query: &str,
         bookmark: Option<String>,
     ) -> Result<(Vec<PinData>, Option<String>)> {
-        let mut options = json!({
-            "query": query,
-            "scope": "pins",
-            "page_size": 25
-        });
-        if let Some(bm) = bookmark {
-            options["bookmarks"] = json!([bm]);
+        let Some(request) = self.build_search_pins_request(
+            "https://www.pinterest.com",
+            query,
+            bookmark.as_deref(),
+        )?
+        else {
+            return Ok((Vec::new(), None));
+        };
+
+        let response = self.http.execute(request).await?;
+        let status = response.status();
+        let body = response.text().await?;
+        if !status.is_success() {
+            return Err(anyhow!("HTTP {} при поиске пинов", status));
         }
 
-        let data_param = json!({ "options": options, "context": {} });
-        let url = endpoint("BaseSearchResource", "get");
-        let response = self
-            .http
-            .get(&url)
-            .query(&[
-                ("source_url", "/search/pins/".to_string()),
-                ("data", data_param.to_string()),
-            ])
-            .send()
-            .await?;
-
-        let body = response.text().await?;
         let resp: Value = serde_json::from_str(&body)
             .map_err(|e| anyhow!("Ошибка разбора поиска: {}", e))?;
 
@@ -370,6 +434,10 @@ pub fn parse_board_recommendations_response(
     status: reqwest::StatusCode,
     body: &str,
 ) -> Result<(Vec<PinData>, Option<String>)> {
+    if !status.is_success() {
+        return Err(anyhow!("HTTP {} при получении рекомендаций доски", status));
+    }
+
     let resp: Value = serde_json::from_str(body).map_err(|e| {
         anyhow!(
             "HTTP {}: ошибка разбора рекомендаций доски: {} ({})",

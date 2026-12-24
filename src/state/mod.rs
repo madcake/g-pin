@@ -5,7 +5,7 @@ pub mod tabs;
 
 use crate::api::PinterestClient;
 use crate::cache::AppCache;
-use crate::models::{Board, FeedType, OpenPinTab};
+use crate::models::{Board, FeedType, OpenPinTab, SavedAppState};
 use crate::ui::add_pin_modal::AddPinForm;
 use crate::ui::boards_list::BoardsListDelegate;
 use crate::ui::feed_delegate::FeedItemEntry;
@@ -14,6 +14,7 @@ use gpui_kit::component::list::{ListEvent, ListState};
 use gpui_kit::component::select::{SelectItem, SelectState};
 use gpui_kit::component::VirtualListScrollHandle;
 use gpui_kit::*;
+use std::path::PathBuf;
 
 actions!(
     pinterest_viewer,
@@ -86,6 +87,39 @@ pub struct PinterestApp {
     // Модальное окно добавления пина
     pub show_add_modal: bool,
     pub add_form: AddPinForm,
+
+    // Сохранённое состояние (последний каталог диалога сохранения)
+    pub last_save_dir: Option<PathBuf>,
+}
+
+pub fn build_saved_app_state(
+    selected_board_id: Option<String>,
+    open_tabs: &[OpenPinTab],
+    active_tab_idx: Option<usize>,
+    last_save_dir: Option<PathBuf>,
+) -> SavedAppState {
+    let open_pins = open_tabs.iter().map(|t| t.pin.clone()).collect();
+    let active_pin_id = active_tab_idx
+        .and_then(|idx| open_tabs.get(idx))
+        .map(|t| t.pin.id.clone());
+    SavedAppState {
+        selected_board_id,
+        open_pins,
+        active_pin_id,
+        last_save_dir,
+    }
+}
+
+pub fn resolve_selected_board_id(
+    boards: &[Board],
+    preferred_board_id: Option<&str>,
+) -> Option<String> {
+    if let Some(preferred) = preferred_board_id {
+        if boards.iter().any(|b| b.id == preferred) {
+            return Some(preferred.to_string());
+        }
+    }
+    boards.first().map(|b| b.id.clone())
 }
 
 impl PinterestApp {
@@ -124,6 +158,7 @@ impl PinterestApp {
 
         let saved = cache.load_session();
         let has_saved = saved.is_some();
+        let persisted = cache.load_app_state();
 
         let mut app = Self {
             cache: cache.clone(),
@@ -134,7 +169,7 @@ impl PinterestApp {
             cookie_input: cookie_input.clone(),
             is_editing_auth: !has_saved,
             boards: Vec::new(),
-            selected_board_id: None,
+            selected_board_id: persisted.selected_board_id,
             boards_list,
             _boards_list_subscription: boards_list_subscription,
             status_text: "Введите Username и Cookie".into(),
@@ -154,7 +189,16 @@ impl PinterestApp {
             tab_bar_scroll: ScrollHandle::new(),
             show_add_modal: false,
             add_form,
+            last_save_dir: AppCache::normalize_existing_dir(persisted.last_save_dir.as_deref()),
         };
+
+        if !persisted.open_pins.is_empty() {
+            app.restore_open_pins(
+                persisted.open_pins,
+                persisted.active_pin_id.as_deref(),
+                cx,
+            );
+        }
 
         if let Some((user, cookie)) = saved {
             username_input.update(cx, |s, cx| s.set_value(user, window, cx));
@@ -163,6 +207,16 @@ impl PinterestApp {
         }
 
         app
+    }
+
+    pub fn persist_state(&self) {
+        let snapshot = build_saved_app_state(
+            self.selected_board_id.clone(),
+            &self.open_tabs,
+            self.active_tab_idx,
+            self.last_save_dir.clone(),
+        );
+        let _ = self.cache.save_app_state(&snapshot);
     }
 
     pub fn selected_board(&self) -> Option<Board> {

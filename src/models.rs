@@ -10,7 +10,7 @@ pub struct Board {
     pub pin_count: usize,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PinData {
     pub id: String,
     pub title: String,
@@ -62,6 +62,18 @@ pub enum PinRecsSource {
     RelatedPinFeed,
     RelatedModules,
     SearchFallback(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SavedAppState {
+    #[serde(default)]
+    pub selected_board_id: Option<String>,
+    #[serde(default)]
+    pub open_pins: Vec<PinData>,
+    #[serde(default)]
+    pub active_pin_id: Option<String>,
+    #[serde(default)]
+    pub last_save_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]

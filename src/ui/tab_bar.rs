@@ -46,8 +46,7 @@ pub fn render_tab_bar(app: &PinterestApp, cx: &mut Context<PinterestApp>) -> imp
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |state, _, _, cx| {
-                        state.active_tab_idx = Some(idx);
-                        cx.notify();
+                        state.set_active_tab(idx, cx);
                     }),
                 )
                 // СКМ (колёсико) — закрытие вкладки

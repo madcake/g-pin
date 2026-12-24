@@ -27,23 +27,20 @@ impl Render for PinterestApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &CloseAllTabs, _, cx| {
-                this.open_tabs.clear();
-                this.active_tab_idx = None;
-                cx.notify();
+                this.close_all_tabs(cx);
             }))
             .on_action(cx.listener(|this, _: &NextTab, _, cx| {
                 if this.open_tabs.len() > 1 {
                     let cur = this.active_tab_idx.unwrap_or(0);
-                    this.active_tab_idx = Some((cur + 1) % this.open_tabs.len());
-                    cx.notify();
+                    let next = (cur + 1) % this.open_tabs.len();
+                    this.set_active_tab(next, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &PrevTab, _, cx| {
                 if this.open_tabs.len() > 1 {
                     let cur = this.active_tab_idx.unwrap_or(0);
-                    this.active_tab_idx =
-                        Some((cur + this.open_tabs.len() - 1) % this.open_tabs.len());
-                    cx.notify();
+                    let prev = (cur + this.open_tabs.len() - 1) % this.open_tabs.len();
+                    this.set_active_tab(prev, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &RefreshBoard, _, cx| this.start_new_feed(true, cx)))

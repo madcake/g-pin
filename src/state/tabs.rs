@@ -1,12 +1,10 @@
 use super::PinterestApp;
-use crate::api::PinterestClient;
 use crate::models::{OpenPinTab, PinData, PinRecsSource};
 use crate::ui::recs_grid::{RECS_GRID_COLS, build_recs_grid_areas};
 use gpui_kit::component::grid_layout::GridLayoutState;
 use gpui_kit::{AppContext as _, Context, Pixels, Point};
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use tokio::task::JoinSet;
 
 const BASE_IMAGE_WIDTH: f32 = 460.0;
 const VIEWPORT_WIDTH: f32 = 496.0;
@@ -52,8 +50,32 @@ pub fn suggested_pin_filename(pin_id: &str, src: &Path) -> String {
     format!("pin_{}.{}", base, ext)
 }
 
+pub fn prepare_pin_save_prompt_args_with_dir(
+    pin_id: &str,
+    src: &Path,
+    last_save_dir: Option<&Path>,
+) -> (PathBuf, String) {
+    let dir = last_save_dir
+        .filter(|p| p.is_dir())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(default_pin_save_dir);
+    (dir, suggested_pin_filename(pin_id, src))
+}
+
 pub fn prepare_pin_save_prompt_args(pin_id: &str, src: &Path) -> (PathBuf, String) {
-    (default_pin_save_dir(), suggested_pin_filename(pin_id, src))
+    prepare_pin_save_prompt_args_with_dir(pin_id, src, None)
+}
+
+pub fn resolve_active_tab_index(open_tabs: &[OpenPinTab], active_pin_id: Option<&str>) -> Option<usize> {
+    if open_tabs.is_empty() {
+        return None;
+    }
+    if let Some(pin_id) = active_pin_id {
+        if let Some(idx) = open_tabs.iter().position(|t| t.pin.id == pin_id) {
+            return Some(idx);
+        }
+    }
+    Some(0)
 }
 
 pub async fn execute_pin_save<F>(
@@ -95,32 +117,186 @@ pub fn pin_save_status_message(result: &anyhow::Result<SavePinOutcome>) -> Optio
     }
 }
 
-async fn download_pin_previews_concurrent(
-    client: &PinterestClient,
-    pins: Vec<PinData>,
-) -> Vec<(PinData, Option<PathBuf>)> {
-    let total = pins.len();
-    let mut results: Vec<Option<(PinData, Option<PathBuf>)>> = vec![None; total];
-    let mut join_set = JoinSet::new();
-
-    for (idx, pin) in pins.into_iter().enumerate() {
-        let client = client.clone();
-        join_set.spawn(async move {
-            let path = client.download_cached_image(&pin.preview_url).await.ok();
-            (idx, pin, path)
-        });
-    }
-
-    while let Some(joined) = join_set.join_next().await {
-        if let Ok((idx, pin, path)) = joined {
-            results[idx] = Some((pin, path));
-        }
-    }
-
-    results.into_iter().flatten().collect()
+pub fn should_reuse_preview_as_original(pin: &PinData, preview_path: Option<&PathBuf>) -> bool {
+    preview_path.is_some() && (pin.orig_url.trim().is_empty() || pin.orig_url == pin.preview_url)
 }
 
 impl PinterestApp {
+    pub fn restore_open_pins(
+        &mut self,
+        pins: Vec<PinData>,
+        active_pin_id: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_tabs.clear();
+        for pin in pins {
+            if self.open_tabs.iter().any(|t| t.pin.id == pin.id) {
+                continue;
+            }
+            let preview_path = self.cache.existing_cached_image(&pin.preview_url);
+            let orig_path = if !pin.orig_url.trim().is_empty() {
+                self.cache.existing_cached_image(&pin.orig_url)
+            } else {
+                None
+            }
+            .or_else(|| {
+                if should_reuse_preview_as_original(&pin, preview_path.as_ref()) {
+                    preview_path.clone()
+                } else {
+                    None
+                }
+            });
+            let image_size = orig_path
+                .as_ref()
+                .or(preview_path.as_ref())
+                .and_then(|p| image::image_dimensions(p).ok());
+            let recs_grid_state = cx.new(|cx| {
+                GridLayoutState::new(cx)
+                    .cols(RECS_GRID_COLS)
+                    .draggable(false)
+                    .resizable(false)
+            });
+
+            self.open_tabs.push(OpenPinTab {
+                pin,
+                preview_path,
+                orig_path,
+                image_size,
+                is_loading_orig: false,
+                zoom: 1.0,
+                pan_x: 0.0,
+                pan_y: 0.0,
+                drag_anchor: None,
+                recommendations: Vec::new(),
+                recs_grid_state,
+                rec_bookmark: None,
+                rec_source: PinRecsSource::RelatedPinFeed,
+                is_loading_recs: false,
+                recs_error: None,
+            });
+        }
+        self.active_tab_idx = resolve_active_tab_index(&self.open_tabs, active_pin_id);
+        cx.notify();
+    }
+
+    pub fn load_active_tab_if_needed(&mut self, cx: &mut Context<Self>) {
+        let Some(idx) = self.active_tab_idx else {
+            return;
+        };
+        let Some(tab) = self.open_tabs.get_mut(idx) else {
+            return;
+        };
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+
+        let pin = tab.pin.clone();
+        let pin_id = pin.id.clone();
+        let needs_orig = tab.orig_path.is_none()
+            && !tab.is_loading_orig
+            && !should_reuse_preview_as_original(&pin, tab.preview_path.as_ref());
+        let needs_recs = tab.recommendations.is_empty() && !tab.is_loading_recs;
+
+        if needs_orig {
+            tab.is_loading_orig = true;
+            let client_orig = client.clone();
+            let rt_orig = self.rt.clone();
+            let pin_id_orig = pin_id.clone();
+            let orig_url = pin.orig_url.clone();
+
+            cx.spawn(async move |this, cx| {
+                let orig_res = rt_orig
+                    .spawn(async move {
+                        let path = client_orig.download_cached_image(&orig_url).await.ok()?;
+                        let dims = image::image_dimensions(&path).ok();
+                        Some((path, dims))
+                    })
+                    .await
+                    .unwrap_or(None);
+
+                let _ = this.update(cx, |state, cx| {
+                    if let Some(t) = state.open_tabs.iter_mut().find(|t| t.pin.id == pin_id_orig) {
+                        if let Some((path, dims)) = orig_res {
+                            t.orig_path = Some(path);
+                            if dims.is_some() {
+                                t.image_size = dims;
+                            }
+                        }
+                        t.is_loading_orig = false;
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+
+        if needs_recs {
+            tab.is_loading_recs = true;
+            let rt_recs = self.rt.clone();
+            let pin_for_recs = pin;
+            let pin_id_recs = pin_id;
+
+            cx.spawn(async move |this, cx| {
+                let recs_res = rt_recs
+                    .spawn(async move {
+                        let (pins, bm, source) = client
+                            .pin_recommendations_initial(&pin_for_recs, PIN_RECS_PAGE_SIZE)
+                            .await?;
+                        let items = client.download_pin_previews(pins).await;
+                        Ok::<_, anyhow::Error>((items, bm, source))
+                    })
+                    .await;
+
+                let _ = this.update(cx, |state, cx| {
+                    if let Some(t) = state.open_tabs.iter_mut().find(|t| t.pin.id == pin_id_recs) {
+                        t.is_loading_recs = false;
+                        match recs_res {
+                            Ok(Ok((items, bm, source))) => {
+                                t.recommendations = items;
+                                t.rec_bookmark = bm;
+                                t.rec_source = source;
+                                t.recs_error = None;
+                                let areas = build_recs_grid_areas(&t.recommendations);
+                                t.recs_grid_state.update(cx, |grid, cx| {
+                                    grid.set_areas(areas, cx);
+                                });
+                            }
+                            Ok(Err(e)) => {
+                                t.recs_error = Some(e.to_string());
+                            }
+                            Err(e) => {
+                                t.recs_error = Some(format!("Сбой задачи: {}", e));
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+
+        if needs_orig || needs_recs {
+            cx.notify();
+        }
+    }
+
+    pub fn set_active_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx >= self.open_tabs.len() {
+            return;
+        }
+        self.active_tab_idx = Some(idx);
+        self.persist_state();
+        self.load_active_tab_if_needed(cx);
+        cx.notify();
+    }
+
+    pub fn close_all_tabs(&mut self, cx: &mut Context<Self>) {
+        self.open_tabs.clear();
+        self.active_tab_idx = None;
+        self.persist_state();
+        cx.notify();
+    }
+
     pub fn open_pin_in_tab(
         &mut self,
         pin: PinData,
@@ -128,11 +304,16 @@ impl PinterestApp {
         cx: &mut Context<Self>,
     ) {
         if let Some(pos) = self.open_tabs.iter().position(|t| t.pin.id == pin.id) {
-            self.active_tab_idx = Some(pos);
-            cx.notify();
+            self.set_active_tab(pos, cx);
             return;
         }
 
+        let reuse_preview_as_orig = should_reuse_preview_as_original(&pin, preview_path.as_ref());
+        let initial_orig_path = if reuse_preview_as_orig {
+            preview_path.clone()
+        } else {
+            None
+        };
         let initial_size = preview_path
             .as_ref()
             .and_then(|p| image::image_dimensions(p).ok());
@@ -146,9 +327,9 @@ impl PinterestApp {
         self.open_tabs.push(OpenPinTab {
             pin: pin.clone(),
             preview_path,
-            orig_path: None,
+            orig_path: initial_orig_path,
             image_size: initial_size,
-            is_loading_orig: true,
+            is_loading_orig: !reuse_preview_as_orig,
             zoom: 1.0,
             pan_x: 0.0,
             pan_y: 0.0,
@@ -161,6 +342,7 @@ impl PinterestApp {
             recs_error: None,
         });
         self.active_tab_idx = Some(self.open_tabs.len() - 1);
+        self.persist_state();
         cx.notify();
 
         let Some(client) = self.client.clone() else {
@@ -172,45 +354,53 @@ impl PinterestApp {
         };
         let rt = self.rt.clone();
         let pin_for_recs = pin.clone();
-        let pin_id = pin.id;
-        let orig_url = pin.orig_url;
+        let pin_id_recs = pin.id.clone();
+
+        if !reuse_preview_as_orig {
+            let client_orig = client.clone();
+            let rt_orig = rt.clone();
+            let pin_id_orig = pin.id;
+            let orig_url = pin.orig_url;
+
+            cx.spawn(async move |this, cx| {
+                let orig_res = rt_orig
+                    .spawn(async move {
+                        let path = client_orig.download_cached_image(&orig_url).await.ok()?;
+                        let dims = image::image_dimensions(&path).ok();
+                        Some((path, dims))
+                    })
+                    .await
+                    .unwrap_or(None);
+
+                let _ = this.update(cx, |state, cx| {
+                    if let Some(t) = state.open_tabs.iter_mut().find(|t| t.pin.id == pin_id_orig) {
+                        if let Some((path, dims)) = orig_res {
+                            t.orig_path = Some(path);
+                            if dims.is_some() {
+                                t.image_size = dims;
+                            }
+                        }
+                        t.is_loading_orig = false;
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
 
         cx.spawn(async move |this, cx| {
-            let client_orig = client.clone();
-            let orig_res = rt
-                .spawn(async move {
-                    let path = client_orig.download_cached_image(&orig_url).await.ok()?;
-                    let dims = image::image_dimensions(&path).ok();
-                    Some((path, dims))
-                })
-                .await
-                .unwrap_or(None);
-
-            let _ = this.update(cx, |state, cx| {
-                if let Some(t) = state.open_tabs.iter_mut().find(|t| t.pin.id == pin_id) {
-                    if let Some((path, dims)) = orig_res {
-                        t.orig_path = Some(path);
-                        if dims.is_some() {
-                            t.image_size = dims;
-                        }
-                    }
-                    t.is_loading_orig = false;
-                }
-                cx.notify();
-            });
-
             let recs_res = rt
                 .spawn(async move {
                     let (pins, bm, source) = client
                         .pin_recommendations_initial(&pin_for_recs, PIN_RECS_PAGE_SIZE)
                         .await?;
-                    let items = download_pin_previews_concurrent(&client, pins).await;
+                    let items = client.download_pin_previews(pins).await;
                     Ok::<_, anyhow::Error>((items, bm, source))
                 })
                 .await;
 
             let _ = this.update(cx, |state, cx| {
-                if let Some(t) = state.open_tabs.iter_mut().find(|t| t.pin.id == pin_id) {
+                if let Some(t) = state.open_tabs.iter_mut().find(|t| t.pin.id == pin_id_recs) {
                     t.is_loading_recs = false;
                     match recs_res {
                         Ok(Ok((items, bm, source))) => {
@@ -269,7 +459,7 @@ impl PinterestApp {
                     let (pins, bm, source) = client
                         .pin_recommendations_initial(&pin, PIN_RECS_PAGE_SIZE)
                         .await?;
-                    let items = download_pin_previews_concurrent(&client, pins).await;
+                    let items = client.download_pin_previews(pins).await;
                     Ok::<_, anyhow::Error>((items, bm, source))
                 })
                 .await;
@@ -331,7 +521,7 @@ impl PinterestApp {
                     let (pins, next_bm) = client
                         .pin_recommendations_page(&pin_id_req, &source, PIN_RECS_PAGE_SIZE, bm)
                         .await?;
-                    let items = download_pin_previews_concurrent(&client, pins).await;
+                    let items = client.download_pin_previews(pins).await;
                     Ok::<_, anyhow::Error>((items, next_bm))
                 })
                 .await;
@@ -439,6 +629,8 @@ impl PinterestApp {
         } else {
             Some(idx.min(self.open_tabs.len() - 1))
         };
+        self.persist_state();
+        self.load_active_tab_if_needed(cx);
         cx.notify();
     }
 
@@ -456,7 +648,8 @@ impl PinterestApp {
             return;
         };
 
-        let (dir, suggested_name) = prepare_pin_save_prompt_args(&pin_id, &src_path);
+        let (dir, suggested_name) =
+            prepare_pin_save_prompt_args_with_dir(&pin_id, &src_path, self.last_save_dir.as_deref());
         let prompt_rx = cx.prompt_for_new_path(&dir, Some(&suggested_name));
         let rt = self.rt.clone();
 
@@ -472,9 +665,23 @@ impl PinterestApp {
             )
             .await;
 
-            if let Some(msg) = pin_save_status_message(&res) {
+            let saved_dir = match &res {
+                Ok(SavePinOutcome::Saved(dest)) => dest.parent().map(Path::to_path_buf),
+                _ => None,
+            };
+            let msg = pin_save_status_message(&res);
+
+            if saved_dir.is_some() || msg.is_some() {
                 let _ = this.update(cx, |state, cx| {
-                    state.status_text = msg;
+                    if let Some(parent_dir) = saved_dir {
+                        if parent_dir.is_dir() {
+                            state.last_save_dir = Some(parent_dir);
+                            state.persist_state();
+                        }
+                    }
+                    if let Some(status) = msg {
+                        state.status_text = status;
+                    }
                     cx.notify();
                 });
             }

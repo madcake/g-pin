@@ -1,8 +1,9 @@
-use crate::models::PinData;
+use crate::models::{PinData, SavedAppState};
 use anyhow::Result;
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
 pub struct AppCache {
@@ -31,6 +32,39 @@ impl AppCache {
 
     pub fn session_file(&self) -> PathBuf {
         self.cred_dir.join("rust_session.json")
+    }
+
+    pub fn app_state_file(&self) -> PathBuf {
+        self.cred_dir.join("app_state.json")
+    }
+
+    pub fn save_app_state(&self, state: &SavedAppState) -> Result<()> {
+        if let Some(parent) = self.app_state_file().parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let json = serde_json::to_string_pretty(state)?;
+        let path = self.app_state_file();
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, json)?;
+        fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
+    pub fn load_app_state(&self) -> SavedAppState {
+        fs::read_to_string(self.app_state_file())
+            .ok()
+            .and_then(|raw| serde_json::from_str::<SavedAppState>(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn existing_cached_image(&self, url: &str) -> Option<PathBuf> {
+        let path = self.image_path_for_url(url);
+        let meta = fs::metadata(&path).ok()?;
+        (meta.is_file() && meta.len() >= 256).then_some(path)
+    }
+
+    pub fn normalize_existing_dir(path: Option<&Path>) -> Option<PathBuf> {
+        path.filter(|p| p.is_dir()).map(Path::to_path_buf)
     }
 
     pub fn save_session(&self, username: &str, cookie_header: &str) -> Result<()> {
@@ -74,13 +108,18 @@ impl AppCache {
             return;
         }
         let mut existing = self.load_feed(board_id, feed_type);
+        let mut seen: HashSet<String> = existing.iter().map(|x| x.id.clone()).collect();
+        let mut changed = false;
         for item in new_items {
-            if !existing.iter().any(|x| x.id == item.id) {
+            if seen.insert(item.id.clone()) {
                 existing.push(item.clone());
+                changed = true;
             }
         }
-        if let Ok(json) = serde_json::to_string_pretty(&existing) {
-            let _ = fs::write(self.feed_path(board_id, feed_type), json);
+        if changed {
+            if let Ok(json) = serde_json::to_string(&existing) {
+                let _ = fs::write(self.feed_path(board_id, feed_type), json);
+            }
         }
     }
 

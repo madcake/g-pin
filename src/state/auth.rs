@@ -1,4 +1,4 @@
-use super::{BoardSelectItem, PinterestApp};
+use super::{BoardSelectItem, PinterestApp, resolve_selected_board_id};
 use crate::api::PinterestClient;
 use gpui_kit::component::select::SelectState;
 use gpui_kit::*;
@@ -53,21 +53,26 @@ impl PinterestApp {
                             SelectState::new(items, first_idx, window, cx).searchable(true)
                         });
 
-                        let first_board_id = boards.first().map(|b| b.id.clone());
+                        let restored_board_id = resolve_selected_board_id(
+                            &boards,
+                            state.selected_board_id.as_deref(),
+                        );
                         state.boards = boards.clone();
-                        state.selected_board_id = first_board_id.clone();
+                        state.selected_board_id = restored_board_id.clone();
                         state.boards_list.update(cx, |list, cx| {
                             list.delegate_mut().set_boards(boards, "");
-                            let first = first_board_id
+                            let selected_ix = restored_board_id
                                 .as_deref()
                                 .and_then(|id| list.delegate().index_of_board(id));
-                            list.set_selected_index(first, window, cx);
+                            list.set_selected_index(selected_ix, window, cx);
                             cx.notify();
                         });
 
+                        state.persist_state();
                         if state.selected_board_id.is_some() {
                             state.start_new_feed(false, cx);
                         }
+                        state.load_active_tab_if_needed(cx);
                     }
                     Ok(Err(e)) => {
                         state.is_editing_auth = true;

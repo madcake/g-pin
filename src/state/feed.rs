@@ -10,6 +10,7 @@ impl PinterestApp {
             return;
         }
         self.selected_board_id = Some(board_id);
+        self.persist_state();
         self.start_new_feed(false, cx);
     }
 
@@ -58,11 +59,13 @@ impl PinterestApp {
                     let cached = cache.load_feed(&board.id, feed_type.as_str());
                     if offset < cached.len() {
                         let end = (offset + 25).min(cached.len());
-                        let mut loaded = Vec::with_capacity(end - offset);
-                        for pin in &cached[offset..end] {
-                            let path = client.download_cached_image(&pin.preview_url).await.ok();
-                            loaded.push(FeedItemEntry::from_pin(pin.clone(), path));
-                        }
+                        let batch = cached[offset..end].to_vec();
+                        let loaded = client
+                            .download_pin_previews(batch)
+                            .await
+                            .into_iter()
+                            .map(|(pin, path)| FeedItemEntry::from_pin(pin, path))
+                            .collect();
                         return Ok((loaded, None, end, true));
                     }
 
@@ -80,11 +83,12 @@ impl PinterestApp {
 
                     cache.append_feed(&board.id, feed_type.as_str(), &pins);
                     let has_more = next_bm.is_some() && !pins.is_empty();
-                    let mut loaded = Vec::with_capacity(pins.len());
-                    for pin in pins {
-                        let path = client.download_cached_image(&pin.preview_url).await.ok();
-                        loaded.push(FeedItemEntry::from_pin(pin, path));
-                    }
+                    let loaded: Vec<FeedItemEntry> = client
+                        .download_pin_previews(pins)
+                        .await
+                        .into_iter()
+                        .map(|(pin, path)| FeedItemEntry::from_pin(pin, path))
+                        .collect();
                     let new_offset = offset + loaded.len();
                     Ok::<_, anyhow::Error>((loaded, next_bm, new_offset, has_more))
                 })

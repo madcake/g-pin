@@ -1,0 +1,159 @@
+use grab_pinterest::cache::AppCache;
+use grab_pinterest::models::{Board, PinData, SavedAppState};
+use grab_pinterest::state::resolve_selected_board_id;
+use grab_pinterest::state::tabs::{
+    SavePinOutcome, default_pin_save_dir, execute_pin_save, prepare_pin_save_prompt_args_with_dir,
+};
+use std::path::PathBuf;
+
+fn temp_cache(name: &str) -> (AppCache, PathBuf) {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let root = std::env::temp_dir().join(format!(
+        "grab_pinterest_state_{}_{}_{}",
+        name,
+        std::process::id(),
+        nanos
+    ));
+    let cred_dir = root.join("cred");
+    let feeds_dir = root.join("feeds");
+    let images_dir = root.join("images");
+    std::fs::create_dir_all(&cred_dir).unwrap();
+    std::fs::create_dir_all(&feeds_dir).unwrap();
+    std::fs::create_dir_all(&images_dir).unwrap();
+    (
+        AppCache {
+            cred_dir,
+            feeds_dir,
+            images_dir,
+        },
+        root,
+    )
+}
+
+fn sample_pin(id: &str) -> PinData {
+    PinData {
+        id: id.into(),
+        title: format!("Pin {id}"),
+        description: "Desc".into(),
+        author: "Alice".into(),
+        board: "Board".into(),
+        link: String::new(),
+        pin_url: format!("https://www.pinterest.com/pin/{id}/"),
+        preview_url: format!("https://i.pinimg.com/474x/{id}.jpg"),
+        orig_url: format!("https://i.pinimg.com/originals/{id}.jpg"),
+        repin_count: 5,
+    }
+}
+
+#[test]
+fn app_state_roundtrip_saves_board_open_pins_active_pin_and_dialog_dir() {
+    let (cache, root) = temp_cache("roundtrip");
+    let save_dir = root.join("custom_exports");
+    std::fs::create_dir_all(&save_dir).unwrap();
+
+    let state = SavedAppState {
+        selected_board_id: Some("board_2".into()),
+        open_pins: vec![sample_pin("101"), sample_pin("202")],
+        active_pin_id: Some("202".into()),
+        last_save_dir: Some(save_dir.clone()),
+    };
+
+    cache.save_app_state(&state).unwrap();
+    let loaded = cache.load_app_state();
+    assert_eq!(loaded, state);
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn load_app_state_defaults_gracefully_when_missing_or_corrupted() {
+    let (cache, root) = temp_cache("corrupted");
+    assert_eq!(cache.load_app_state(), SavedAppState::default());
+
+    std::fs::write(cache.app_state_file(), "{broken json").unwrap();
+    assert_eq!(cache.load_app_state(), SavedAppState::default());
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn resolve_selected_board_id_prefers_saved_and_falls_back_to_first() {
+    let boards = vec![
+        Board {
+            id: "b1".into(),
+            name: "First".into(),
+            pin_count: 10,
+        },
+        Board {
+            id: "b2".into(),
+            name: "Second".into(),
+            pin_count: 20,
+        },
+    ];
+
+    assert_eq!(
+        resolve_selected_board_id(&boards, Some("b2")).as_deref(),
+        Some("b2")
+    );
+    assert_eq!(
+        resolve_selected_board_id(&boards, Some("deleted_board")).as_deref(),
+        Some("b1")
+    );
+    assert_eq!(resolve_selected_board_id(&boards, None).as_deref(), Some("b1"));
+    assert_eq!(resolve_selected_board_id(&[], Some("b2")), None);
+}
+
+#[test]
+fn dialog_save_dir_uses_last_existing_dir_and_falls_back_when_removed() {
+    let (cache, root) = temp_cache("dialog_dir");
+    let custom_dir = root.join("exports");
+    let src = root.join("orig.png");
+    let dest = custom_dir.join("pin_77.png");
+    std::fs::create_dir_all(&custom_dir).unwrap();
+    std::fs::write(&src, b"png-bytes").unwrap();
+
+    let (chosen_dir, suggested_name) =
+        prepare_pin_save_prompt_args_with_dir("77", &src, Some(&custom_dir));
+    assert_eq!(chosen_dir, custom_dir);
+    assert_eq!(suggested_name, "pin_77.png");
+
+    // Сохранение через execute_pin_save возвращает путь внутри выбранного каталога
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dest_for_prompt = dest.clone();
+    let outcome = rt
+        .block_on(execute_pin_save(
+            Some(src.clone()),
+            async move { Ok(Some(dest_for_prompt)) },
+            rt.handle().clone(),
+        ))
+        .unwrap();
+    assert_eq!(outcome, SavePinOutcome::Saved(dest.clone()));
+    assert_eq!(
+        AppCache::normalize_existing_dir(dest.parent()).as_deref(),
+        Some(custom_dir.as_path())
+    );
+
+    // Если сохранённый каталог удалён, используется каталог по умолчанию
+    std::fs::remove_dir_all(&custom_dir).unwrap();
+    assert_eq!(AppCache::normalize_existing_dir(Some(&custom_dir)), None);
+    let (fallback_dir, _) = prepare_pin_save_prompt_args_with_dir("77", &src, Some(&custom_dir));
+    assert_eq!(fallback_dir, default_pin_save_dir());
+
+    // existing_cached_image распознаёт валидные закэшированные превью при восстановлении вкладок
+    let url = "https://i.pinimg.com/474x/cached_restore.jpg";
+    let cached_path = cache.image_path_for_url(url);
+    std::fs::write(&cached_path, vec![1u8; 300]).unwrap();
+    assert_eq!(cache.existing_cached_image(url), Some(cached_path));
+    assert_eq!(
+        cache.existing_cached_image("https://i.pinimg.com/474x/missing.jpg"),
+        None
+    );
+
+    let _ = std::fs::remove_dir_all(root);
+}
