@@ -107,16 +107,3 @@ pub fn dedupe_related_pins(pins: Vec<PinData>, exclude_pin_id: &str) -> Vec<PinD
     }
     out
 }
-
-pub fn url_encode(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() * 2);
-    for b in input.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char);
-            }
-            _ => out.push_str(&format!("%{:02X}", b)),
-        }
-    }
-    out
-}

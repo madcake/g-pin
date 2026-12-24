@@ -81,6 +81,5 @@ pub struct OpenPinTab {
     pub rec_source: PinRecsSource,
     pub is_loading_recs: bool,
     pub recs_error: Option<String>,
-    pub repin_status: Option<String>,
 }
 
