@@ -1,3 +1,4 @@
+use grab_pinterest::app_icon::{APP_ICON_PNG, apply_macos_dock_icon, load_window_icon};
 use grab_pinterest::state::*;
 use gpui_kit::*;
 
@@ -11,6 +12,7 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
+            apply_macos_dock_icon(APP_ICON_PNG);
 
             cx.bind_keys([
                 KeyBinding::new("cmd-q", Quit, None),
@@ -32,6 +34,7 @@ fn main() {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    icon: load_window_icon(),
                     ..Default::default()
                 },
                 cx,
