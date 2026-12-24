@@ -1,19 +1,44 @@
 use super::{BoardSelectItem, PinterestApp, resolve_selected_board_id};
 use crate::api::PinterestClient;
+use crate::models::Board;
 use gpui_kit::component::select::SelectState;
 use gpui_kit::*;
 
+pub fn validate_login_credentials(
+    username: &str,
+    cookie: &str,
+) -> std::result::Result<(String, String), &'static str> {
+    let user = username.trim();
+    let cookie = cookie.trim();
+    if user.is_empty() || cookie.is_empty() {
+        return Err("Укажите Username и вставьте строку Cookie.");
+    }
+    Ok((user.to_string(), cookie.to_string()))
+}
+
+pub fn build_board_select_items(boards: &[Board]) -> Vec<BoardSelectItem> {
+    boards
+        .iter()
+        .map(|b| BoardSelectItem {
+            label: format!("{} ({})", b.name, b.pin_count).into(),
+            board: b.clone(),
+        })
+        .collect()
+}
+
 impl PinterestApp {
     pub fn login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let user = self.username_input.read(cx).value().trim().to_string();
-        let cookie = self.cookie_input.read(cx).value().trim().to_string();
-
-        if user.is_empty() || cookie.is_empty() {
-            self.status_text = "Укажите Username и вставьте строку Cookie.".into();
-            self.is_editing_auth = true;
-            cx.notify();
-            return;
-        }
+        let raw_user = self.username_input.read(cx).value().to_string();
+        let raw_cookie = self.cookie_input.read(cx).value().to_string();
+        let (user, cookie) = match validate_login_credentials(&raw_user, &raw_cookie) {
+            Ok(creds) => creds,
+            Err(msg) => {
+                self.status_text = msg.into();
+                self.is_editing_auth = true;
+                cx.notify();
+                return;
+            }
+        };
 
         let Ok(client) = PinterestClient::new(user.clone(), cookie.clone(), self.cache.clone())
         else {
@@ -36,13 +61,7 @@ impl PinterestApp {
                         state.status_text = format!("Вход выполнен. Досок: {}", boards.len());
                         state.is_editing_auth = false;
 
-                        let items: Vec<BoardSelectItem> = boards
-                            .iter()
-                            .map(|b| BoardSelectItem {
-                                label: format!("{} ({})", b.name, b.pin_count).into(),
-                                board: b.clone(),
-                            })
-                            .collect();
+                        let items = build_board_select_items(&boards);
 
                         let first_idx = if items.is_empty() {
                             None

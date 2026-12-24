@@ -3,6 +3,16 @@ use crate::models::FeedType;
 use crate::ui::feed_delegate::FeedItemEntry;
 use gpui_kit::*;
 
+pub fn next_feed_index(current: Option<usize>, step: isize, len: usize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    Some(match current {
+        Some(i) => (i as isize + step).clamp(0, len as isize - 1) as usize,
+        None => 0,
+    })
+}
+
 impl PinterestApp {
     pub fn select_board(&mut self, board_id: String, cx: &mut Context<Self>) {
         if self.selected_board_id.as_deref() == Some(board_id.as_str()) && !self.feed_items.is_empty()
@@ -120,12 +130,9 @@ impl PinterestApp {
     }
 
     pub fn navigate_feed(&mut self, step: isize, cx: &mut Context<Self>) {
-        if self.feed_items.is_empty() {
+        let Some(next) = next_feed_index(self.selected_feed_idx, step, self.feed_items.len())
+        else {
             return;
-        }
-        let next = match self.selected_feed_idx {
-            Some(i) => (i as isize + step).clamp(0, self.feed_items.len() as isize - 1) as usize,
-            None => 0,
         };
         self.selected_feed_idx = Some(next);
         self.feed_scroll_handle

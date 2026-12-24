@@ -1,0 +1,182 @@
+use gpui_kit::component::select::SelectItem;
+use gpui_kit::component::IndexPath;
+use grab_pinterest::models::{Board, FeedType, PinData, PinRecsSource};
+use grab_pinterest::state::auth::{build_board_select_items, validate_login_credentials};
+use grab_pinterest::state::feed::next_feed_index;
+use grab_pinterest::state::mutations::validate_new_pin_image_url;
+use grab_pinterest::state::tabs::{
+    append_unique_recommendations, compute_clamped_pan, compute_next_zoom,
+    next_active_tab_after_close,
+};
+use grab_pinterest::state::BoardSelectItem;
+use grab_pinterest::ui::boards_list::BoardsListDelegate;
+use grab_pinterest::ui::feed::{feed_mode_label, toggle_feed_type};
+use grab_pinterest::ui::recs_grid::recs_source_label;
+use std::path::PathBuf;
+
+fn sample_pin(id: &str) -> PinData {
+    PinData {
+        id: id.into(),
+        title: format!("Pin {id}"),
+        description: String::new(),
+        author: "Alice".into(),
+        board: "Board".into(),
+        link: String::new(),
+        pin_url: format!("https://www.pinterest.com/pin/{id}/"),
+        preview_url: format!("https://i.pinimg.com/474x/{id}.jpg"),
+        orig_url: format!("https://i.pinimg.com/originals/{id}.jpg"),
+        repin_count: 1,
+    }
+}
+
+#[test]
+fn board_select_item_exposes_label_and_board_id() {
+    let item = BoardSelectItem {
+        board: Board {
+            id: "board_99".into(),
+            name: "Typography".into(),
+            pin_count: 64,
+        },
+        label: "Typography (64)".into(),
+    };
+    assert_eq!(item.title().as_ref(), "Typography (64)");
+    assert_eq!(item.value(), "board_99");
+}
+
+#[test]
+fn next_feed_index_clamps_bounds_and_handles_empty_feed() {
+    assert_eq!(next_feed_index(None, 1, 0), None);
+    assert_eq!(next_feed_index(Some(0), 1, 0), None);
+    assert_eq!(next_feed_index(None, 1, 5), Some(0));
+    assert_eq!(next_feed_index(None, -1, 5), Some(0));
+    assert_eq!(next_feed_index(Some(0), -1, 5), Some(0));
+    assert_eq!(next_feed_index(Some(2), 1, 5), Some(3));
+    assert_eq!(next_feed_index(Some(4), 1, 5), Some(4));
+    assert_eq!(next_feed_index(Some(4), -2, 5), Some(2));
+}
+
+#[test]
+fn zoom_and_pan_calculations_clamp_within_viewport_bounds() {
+    assert_eq!(compute_next_zoom(1.0, 0.25, None), 1.25);
+    assert_eq!(compute_next_zoom(3.8, 0.5, None), 4.0);
+    assert_eq!(compute_next_zoom(0.6, -0.5, None), 0.5);
+    assert_eq!(compute_next_zoom(2.0, 0.0, Some(1.0)), 1.0);
+    assert_eq!(compute_next_zoom(1.0, 0.0, Some(10.0)), 4.0);
+
+    // При zoom <= 1.01 сдвиг сбрасывается в (0, 0)
+    assert_eq!(compute_clamped_pan(1.0, Some((1000, 1000)), -50.0, -50.0), (0.0, 0.0));
+    assert_eq!(compute_clamped_pan(1.01, Some((1000, 1000)), -50.0, -50.0), (0.0, 0.0));
+
+    // При zoom = 2.0 (ширина 920px, viewport 496px -> min_x = -424px):
+    // квадратное изображение 1000x1000 даёт высоту 920px (viewport 540px -> min_y = -380px)
+    let (px, py) = compute_clamped_pan(2.0, Some((1000, 1000)), -999.0, 50.0);
+    assert_eq!(px, -424.0);
+    assert_eq!(py, 0.0);
+
+    let (px2, py2) = compute_clamped_pan(2.0, Some((1000, 1000)), -100.0, -999.0);
+    assert_eq!(px2, -100.0);
+    assert_eq!(py2, -380.0);
+
+    // При отсутствии image_size используется aspect 1.4 -> height = 920 * 1.4 = 1288 -> min_y = -748
+    let (_, py_fallback) = compute_clamped_pan(2.0, None, 0.0, -900.0);
+    assert_eq!(py_fallback, -748.0);
+}
+
+#[test]
+fn tab_close_index_and_recommendation_append_behave_consistently() {
+    assert_eq!(next_active_tab_after_close(0, 0), None);
+    assert_eq!(next_active_tab_after_close(2, 0), Some(0));
+    assert_eq!(next_active_tab_after_close(2, 1), Some(1));
+    assert_eq!(next_active_tab_after_close(2, 2), Some(1));
+
+    let mut recs = vec![(sample_pin("10"), Some(PathBuf::from("/a/10.jpg")))];
+    let incoming = vec![
+        (sample_pin("source"), None),
+        (sample_pin("10"), None),
+        (sample_pin("20"), Some(PathBuf::from("/a/20.jpg"))),
+        (sample_pin("30"), None),
+    ];
+    append_unique_recommendations(&mut recs, incoming, "source");
+
+    let ids: Vec<_> = recs.iter().map(|(p, _)| p.id.as_str()).collect();
+    assert_eq!(ids, vec!["10", "20", "30"]);
+}
+
+#[test]
+fn boards_list_delegate_handles_unicode_search_and_missing_ids() {
+    let boards = vec![
+        Board {
+            id: "1".into(),
+            name: "Интерьеры Сканди".into(),
+            pin_count: 15,
+        },
+        Board {
+            id: "2".into(),
+            name: "Графика и Плакаты".into(),
+            pin_count: 30,
+        },
+    ];
+    let mut delegate = BoardsListDelegate::new(boards.clone());
+    delegate.apply_filter("ПЛАКАТ");
+    assert_eq!(delegate.filtered_len(), 1);
+    assert_eq!(
+        delegate.board_at(IndexPath::default().row(0)).map(|b| b.id.as_str()),
+        Some("2")
+    );
+    assert_eq!(delegate.index_of_board("1"), None);
+    assert_eq!(delegate.index_of_board("2"), Some(IndexPath::default().row(0)));
+
+    delegate.set_boards(boards, "несуществующая");
+    assert_eq!(delegate.filtered_len(), 0);
+    assert!(delegate.board_at(IndexPath::default().row(0)).is_none());
+}
+
+#[test]
+fn auth_and_new_pin_validation_and_ui_labels_work() {
+    assert!(validate_login_credentials("", "csrftoken=1").is_err());
+    assert!(validate_login_credentials("alice", "   ").is_err());
+    assert_eq!(
+        validate_login_credentials("  alice ", " csrftoken=1 "),
+        Ok(("alice".to_string(), "csrftoken=1".to_string()))
+    );
+
+    let boards = vec![Board {
+        id: "b10".into(),
+        name: "Posters".into(),
+        pin_count: 17,
+    }];
+    let select_items = build_board_select_items(&boards);
+    assert_eq!(select_items.len(), 1);
+    assert_eq!(select_items[0].title().as_ref(), "Posters (17)");
+    assert_eq!(select_items[0].value(), "b10");
+
+    assert!(validate_new_pin_image_url("   ").is_err());
+    assert_eq!(
+        validate_new_pin_image_url("  https://example.com/a.jpg  "),
+        Ok("https://example.com/a.jpg".to_string())
+    );
+
+    assert_eq!(feed_mode_label(FeedType::BoardPins), "Пины доски");
+    assert_eq!(feed_mode_label(FeedType::Recommendations), "Рекомендации");
+    assert_eq!(
+        toggle_feed_type(FeedType::BoardPins),
+        FeedType::Recommendations
+    );
+    assert_eq!(
+        toggle_feed_type(FeedType::Recommendations),
+        FeedType::BoardPins
+    );
+
+    assert_eq!(
+        recs_source_label(&PinRecsSource::RelatedPinFeed),
+        "визуально похожие"
+    );
+    assert_eq!(
+        recs_source_label(&PinRecsSource::RelatedModules),
+        "связанные модули"
+    );
+    assert_eq!(
+        recs_source_label(&PinRecsSource::SearchFallback("posters".into())),
+        "поиск по метаданным"
+    );
+}

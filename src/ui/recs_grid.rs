@@ -62,7 +62,7 @@ pub fn build_recs_grid_areas(recommendations: &[(PinData, Option<PathBuf>)]) -> 
     areas
 }
 
-fn recs_source_label(source: &PinRecsSource) -> &'static str {
+pub fn recs_source_label(source: &PinRecsSource) -> &'static str {
     match source {
         PinRecsSource::RelatedPinFeed => "визуально похожие",
         PinRecsSource::RelatedModules => "связанные модули",

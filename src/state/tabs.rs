@@ -120,6 +120,59 @@ pub fn pin_save_status_message(result: &anyhow::Result<SavePinOutcome>) -> Optio
     }
 }
 
+pub fn compute_next_zoom(current_zoom: f32, delta: f32, reset_to: Option<f32>) -> f32 {
+    if let Some(exact) = reset_to {
+        exact.clamp(0.5, 4.0)
+    } else {
+        (current_zoom + delta).clamp(0.5, 4.0)
+    }
+}
+
+pub fn compute_clamped_pan(
+    zoom: f32,
+    image_size: Option<(u32, u32)>,
+    pan_x: f32,
+    pan_y: f32,
+) -> (f32, f32) {
+    if zoom <= 1.01 {
+        return (0.0, 0.0);
+    }
+    let rendered_w = BASE_IMAGE_WIDTH * zoom;
+    let rendered_h = match image_size {
+        Some((w, h)) if w > 0 => rendered_w * (h as f32 / w as f32),
+        _ => rendered_w * 1.4,
+    };
+
+    let min_x = (VIEWPORT_WIDTH - rendered_w).min(0.0);
+    let min_y = (VIEWPORT_HEIGHT - rendered_h).min(0.0);
+
+    (pan_x.clamp(min_x, 0.0), pan_y.clamp(min_y, 0.0))
+}
+
+pub fn next_active_tab_after_close(tab_count_after_remove: usize, closed_idx: usize) -> Option<usize> {
+    if tab_count_after_remove == 0 {
+        None
+    } else {
+        Some(closed_idx.min(tab_count_after_remove - 1))
+    }
+}
+
+pub fn append_unique_recommendations(
+    recommendations: &mut Vec<(PinData, Option<PathBuf>)>,
+    incoming: Vec<(PinData, Option<PathBuf>)>,
+    source_pin_id: &str,
+) {
+    for (p, path) in incoming {
+        if p.id != source_pin_id
+            && !recommendations
+                .iter()
+                .any(|(existing, _)| existing.id == p.id)
+        {
+            recommendations.push((p, path));
+        }
+    }
+}
+
 pub fn should_reuse_preview_as_original(pin: &PinData, preview_path: Option<&PathBuf>) -> bool {
     preview_path.is_some() && (pin.orig_url.trim().is_empty() || pin.orig_url == pin.preview_url)
 }
@@ -534,16 +587,7 @@ impl PinterestApp {
                     t.is_loading_recs = false;
                     match res {
                         Ok(Ok((items, next_bm))) => {
-                            for (p, path) in items {
-                                if p.id != pin_id
-                                    && !t
-                                        .recommendations
-                                        .iter()
-                                        .any(|(existing, _)| existing.id == p.id)
-                                {
-                                    t.recommendations.push((p, path));
-                                }
-                            }
+                            append_unique_recommendations(&mut t.recommendations, items, &pin_id);
                             t.rec_bookmark = next_bm;
                             let areas = build_recs_grid_areas(&t.recommendations);
                             t.recs_grid_state.update(cx, |grid, cx| {
@@ -577,11 +621,7 @@ impl PinterestApp {
             return;
         };
 
-        if let Some(exact) = reset_to {
-            tab.zoom = exact.clamp(0.5, 4.0);
-        } else {
-            tab.zoom = (tab.zoom + delta).clamp(0.5, 4.0);
-        }
+        tab.zoom = compute_next_zoom(tab.zoom, delta, reset_to);
 
         if tab.zoom <= 1.01 {
             tab.pan_x = 0.0;
@@ -627,11 +667,7 @@ impl PinterestApp {
             return;
         }
         self.open_tabs.remove(idx);
-        self.active_tab_idx = if self.open_tabs.is_empty() {
-            None
-        } else {
-            Some(idx.min(self.open_tabs.len() - 1))
-        };
+        self.active_tab_idx = next_active_tab_after_close(self.open_tabs.len(), idx);
         self.persist_state();
         self.load_active_tab_if_needed(cx);
         cx.notify();
@@ -694,15 +730,7 @@ impl PinterestApp {
 }
 
 fn clamp_tab_pan(tab: &mut OpenPinTab) {
-    let rendered_w = BASE_IMAGE_WIDTH * tab.zoom;
-    let rendered_h = match tab.image_size {
-        Some((w, h)) if w > 0 => rendered_w * (h as f32 / w as f32),
-        _ => rendered_w * 1.4,
-    };
-
-    let min_x = (VIEWPORT_WIDTH - rendered_w).min(0.0);
-    let min_y = (VIEWPORT_HEIGHT - rendered_h).min(0.0);
-
-    tab.pan_x = tab.pan_x.clamp(min_x, 0.0);
-    tab.pan_y = tab.pan_y.clamp(min_y, 0.0);
+    let (pan_x, pan_y) = compute_clamped_pan(tab.zoom, tab.image_size, tab.pan_x, tab.pan_y);
+    tab.pan_x = pan_x;
+    tab.pan_y = pan_y;
 }

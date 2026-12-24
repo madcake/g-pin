@@ -1,0 +1,488 @@
+use grab_pinterest::api::boards::{
+    parse_board_feed_response, parse_boards_response, parse_search_pins_response,
+};
+use grab_pinterest::api::PinterestClient;
+use grab_pinterest::cache::AppCache;
+use grab_pinterest::models::{PinData, PinRecsSource};
+use reqwest::StatusCode;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+fn temp_cache(name: &str) -> (AppCache, PathBuf) {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let root = std::env::temp_dir().join(format!(
+        "grab_pinterest_api_e2e_{}_{}_{}",
+        name,
+        std::process::id(),
+        nanos
+    ));
+    let cred_dir = root.join("cred");
+    let feeds_dir = root.join("feeds");
+    let images_dir = root.join("images");
+    std::fs::create_dir_all(&cred_dir).unwrap();
+    std::fs::create_dir_all(&feeds_dir).unwrap();
+    std::fs::create_dir_all(&images_dir).unwrap();
+    (
+        AppCache {
+            cred_dir,
+            feeds_dir,
+            images_dir,
+        },
+        root,
+    )
+}
+
+fn sample_pin(id: &str, title: &str) -> PinData {
+    PinData {
+        id: id.into(),
+        title: title.into(),
+        description: String::new(),
+        author: "Alice".into(),
+        board: "Inspo".into(),
+        link: String::new(),
+        pin_url: format!("https://www.pinterest.com/pin/{id}/"),
+        preview_url: format!("https://i.pinimg.com/474x/{id}.jpg"),
+        orig_url: format!("https://i.pinimg.com/originals/{id}.jpg"),
+        repin_count: 2,
+    }
+}
+
+fn pin_json(id: &str, title: &str) -> Value {
+    json!({
+        "id": id,
+        "title": title,
+        "images": {
+            "474x": { "url": format!("https://i.pinimg.com/474x/{id}.jpg") },
+            "orig": { "url": format!("https://i.pinimg.com/originals/{id}.jpg") }
+        },
+        "pinner": { "full_name": "Alice" },
+        "board": { "name": "Board" },
+        "repin_count": 3
+    })
+}
+
+#[test]
+fn boards_feed_recommendations_and_search_execute_full_request_pipeline() {
+    let (cache, root) = temp_cache("boards_and_feeds");
+    let client = PinterestClient::new(
+        "alice".into(),
+        "csrftoken=csrf123; _pinterest_sess=abc".into(),
+        cache,
+    )
+    .unwrap();
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        let called_paths = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let boards = client
+            .fetch_boards_with("https://mock.pinterest.local", {
+                let paths = Arc::clone(&called_paths);
+                move |req| async move {
+                    assert_eq!(req.method(), reqwest::Method::GET);
+                    assert_eq!(req.url().path(), "/resource/BoardsResource/get/");
+                    let source_url = req
+                        .url()
+                        .query_pairs()
+                        .find(|(k, _)| k == "source_url")
+                        .unwrap()
+                        .1;
+                    assert_eq!(source_url, "/alice/");
+                    paths.lock().unwrap().push(req.url().path().to_string());
+                    Ok((
+                        StatusCode::OK,
+                        json!({
+                            "resource_response": {
+                                "data": [
+                                    { "id": "b1", "name": "Design", "pin_count": 12 },
+                                    { "id": "b2" }
+                                ]
+                            }
+                        })
+                        .to_string(),
+                    ))
+                }
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(boards.len(), 2);
+        assert_eq!(
+            (
+                boards[0].id.as_str(),
+                boards[0].name.as_str(),
+                boards[0].pin_count
+            ),
+            ("b1", "Design", 12)
+        );
+        assert_eq!(
+            (
+                boards[1].id.as_str(),
+                boards[1].name.as_str(),
+                boards[1].pin_count
+            ),
+            ("b2", "Без названия", 0)
+        );
+
+        let (feed_pins, feed_bm) = client
+            .fetch_board_feed_with(
+                "https://mock.pinterest.local",
+                "b1",
+                "Design",
+                None,
+                move |req| async move {
+                    assert_eq!(req.url().path(), "/resource/BoardFeedResource/get/");
+                    Ok((
+                        StatusCode::OK,
+                        json!({
+                            "resource_response": {
+                                "bookmark": "feed_bm_2",
+                                "data": [pin_json("p1", "Poster")]
+                            }
+                        })
+                        .to_string(),
+                    ))
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(feed_pins.len(), 1);
+        assert_eq!(feed_pins[0].id, "p1");
+        assert_eq!(feed_bm.as_deref(), Some("feed_bm_2"));
+
+        // При "-end-" запрос не доходит до executor
+        let (end_pins, end_bm) = client
+            .fetch_board_feed_with(
+                "https://mock.pinterest.local",
+                "b1",
+                "Design",
+                Some("-end-".into()),
+                |_req| async move { panic!("executor must not run for -end- bookmark") },
+            )
+            .await
+            .unwrap();
+        assert!(end_pins.is_empty());
+        assert_eq!(end_bm, None);
+
+        let (recs, recs_bm) = client
+            .board_recommendations_with(
+                "https://mock.pinterest.local",
+                "b1",
+                50,
+                Some("stale".into()),
+                true,
+                move |req| async move {
+                    assert_eq!(
+                        req.url().path(),
+                        "/resource/BoardContentRecommendationResource/get/"
+                    );
+                    Ok((
+                        StatusCode::OK,
+                        json!({
+                            "resource": { "options": { "bookmarks": ["rec_bm_2"] } },
+                            "resource_response": {
+                                "data": [pin_json("r1", "Rec")]
+                            }
+                        })
+                        .to_string(),
+                    ))
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].id, "r1");
+        assert_eq!(recs_bm.as_deref(), Some("rec_bm_2"));
+
+        let (search_pins, search_bm) = client
+            .search_pins_with(
+                "https://mock.pinterest.local",
+                "nordic art",
+                None,
+                move |req| async move {
+                    assert_eq!(req.url().path(), "/resource/BaseSearchResource/get/");
+                    Ok((
+                        StatusCode::OK,
+                        json!({
+                            "resource_response": {
+                                "bookmark": "-end-",
+                                "data": { "results": [pin_json("s1", "Search Hit")] }
+                            }
+                        })
+                        .to_string(),
+                    ))
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(search_pins.len(), 1);
+        assert_eq!(search_pins[0].id, "s1");
+        assert_eq!(search_bm, None);
+    });
+
+    assert!(parse_boards_response(StatusCode::UNAUTHORIZED, "{}").is_err());
+    assert!(parse_boards_response(StatusCode::OK, "<html>not json</html>").is_err());
+    assert!(parse_boards_response(StatusCode::OK, r#"{"resource_response":{}}"#).is_err());
+    assert!(parse_board_feed_response(StatusCode::BAD_GATEWAY, "{}", "B").is_err());
+    assert!(parse_board_feed_response(StatusCode::OK, "bad json", "B").is_err());
+    assert!(parse_search_pins_response(StatusCode::TOO_MANY_REQUESTS, "{}").is_err());
+    assert!(parse_search_pins_response(StatusCode::OK, "bad json").is_err());
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn pin_recommendations_fallback_cascade_and_pagination_work_end_to_end() {
+    let (cache, root) = temp_cache("pin_recs_cascade");
+    let client = PinterestClient::new("alice".into(), "csrftoken=1".into(), cache).unwrap();
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        let pin = sample_pin("100", "Nordic Minimalism");
+
+        // 1. RelatedPinFeed успешен -> не делает лишних fallback-запросов
+        let primary_calls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (pins, bm, src) = client
+            .pin_recommendations_initial_with("https://mock.pinterest.local", &pin, 25, {
+                let calls = Arc::clone(&primary_calls);
+                move |req| {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        calls.lock().unwrap().push(req.url().path().to_string());
+                        if req.url().path() == "/resource/RelatedPinFeedResource/get/" {
+                            Ok((
+                                StatusCode::OK,
+                                json!({
+                                    "resource_response": {
+                                        "bookmark": "p_bm",
+                                        "data": [pin_json("201", "Primary Hit")]
+                                    }
+                                })
+                                .to_string(),
+                            ))
+                        } else {
+                            Ok((StatusCode::INTERNAL_SERVER_ERROR, "unexpected".into()))
+                        }
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(pins.len(), 1);
+        assert_eq!(pins[0].id, "201");
+        assert_eq!(bm.as_deref(), Some("p_bm"));
+        assert_eq!(src, PinRecsSource::RelatedPinFeed);
+        assert_eq!(
+            primary_calls.lock().unwrap().as_slice(),
+            &["/resource/RelatedPinFeedResource/get/"]
+        );
+
+        // 2. RelatedPinFeed пуст -> fallback в RelatedModules
+        let (m_pins, m_bm, m_src) = client
+            .pin_recommendations_initial_with("https://mock.pinterest.local", &pin, 25, |req| {
+                async move {
+                    if req.url().path() == "/resource/RelatedPinFeedResource/get/" {
+                        Ok((
+                            StatusCode::OK,
+                            json!({ "resource_response": { "data": [] } }).to_string(),
+                        ))
+                    } else if req.url().path() == "/resource/RelatedModulesResource/get/" {
+                        Ok((
+                            StatusCode::OK,
+                            json!({
+                                "resource_response": {
+                                    "bookmark": "mod_bm",
+                                    "data": [{ "items": [pin_json("301", "Module Hit")] }]
+                                }
+                            })
+                            .to_string(),
+                        ))
+                    } else {
+                        Ok((StatusCode::INTERNAL_SERVER_ERROR, "unexpected".into()))
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(m_pins.len(), 1);
+        assert_eq!(m_pins[0].id, "301");
+        assert_eq!(m_bm.as_deref(), Some("mod_bm"));
+        assert_eq!(m_src, PinRecsSource::RelatedModules);
+
+        // 3. RelatedPinFeed падает, RelatedModules пуст -> fallback в BaseSearchResource,
+        // исходный пин фильтруется, а пагинация продолжает использовать SearchFallback
+        let search_exec = |req: reqwest::Request| async move {
+            match req.url().path() {
+                "/resource/RelatedPinFeedResource/get/" => {
+                    Ok((StatusCode::INTERNAL_SERVER_ERROR, r#"{"err":1}"#.into()))
+                }
+                "/resource/RelatedModulesResource/get/" => Ok((
+                    StatusCode::OK,
+                    json!({ "resource_response": { "data": [] } }).to_string(),
+                )),
+                "/resource/BaseSearchResource/get/" => Ok((
+                    StatusCode::OK,
+                    json!({
+                        "resource_response": {
+                            "bookmark": "s_page_2",
+                            "data": {
+                                "results": [
+                                    pin_json("100", "Self Pin Should Be Filtered"),
+                                    pin_json("401", "Search Match")
+                                ]
+                            }
+                        }
+                    })
+                    .to_string(),
+                )),
+                _ => Ok((StatusCode::NOT_FOUND, "missing".into())),
+            }
+        };
+
+        let (s_pins, s_bm, s_src) = client
+            .pin_recommendations_initial_with(
+                "https://mock.pinterest.local",
+                &pin,
+                25,
+                search_exec,
+            )
+            .await
+            .unwrap();
+        assert_eq!(s_pins.len(), 1);
+        assert_eq!(s_pins[0].id, "401");
+        assert_eq!(s_bm.as_deref(), Some("s_page_2"));
+        assert_eq!(
+            s_src,
+            PinRecsSource::SearchFallback("Nordic Minimalism".into())
+        );
+
+        let (page2_pins, page2_bm) = client
+            .pin_recommendations_page_with(
+                "https://mock.pinterest.local",
+                &pin.id,
+                &s_src,
+                25,
+                s_bm,
+                search_exec,
+            )
+            .await
+            .unwrap();
+        assert_eq!(page2_pins.len(), 1);
+        assert_eq!(page2_pins[0].id, "401");
+        assert_eq!(page2_bm.as_deref(), Some("s_page_2"));
+
+        // 4. Все источники падают и нет осмысленного текста для поиска -> возвращается ошибка
+        let mut bare_pin = sample_pin("999", "Пин 999");
+        bare_pin.board = "Рекомендации".into();
+        let err = client
+            .pin_recommendations_initial_with(
+                "https://mock.pinterest.local",
+                &bare_pin,
+                25,
+                |_| async move { Ok((StatusCode::BAD_GATEWAY, r#"{"err":"down"}"#.into())) },
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("502"));
+    });
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn mutations_build_expected_requests_and_handle_status_codes() {
+    let (cache, root) = temp_cache("mutations");
+    let client = PinterestClient::new(
+        "alice".into(),
+        "csrftoken=tok99; _pinterest_sess=sess99".into(),
+        cache,
+    )
+    .unwrap();
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        client
+            .repin_with(
+                "https://mock.pinterest.local/repin",
+                "board_7",
+                "pin_55",
+                |req| async move {
+                    assert_eq!(req.method(), reqwest::Method::POST);
+                    assert_eq!(req.url().path(), "/repin");
+                    let body =
+                        std::str::from_utf8(req.body().unwrap().as_bytes().unwrap()).unwrap();
+                    assert!(body.contains("source_url=%2Fpin%2Fpin_55%2F"));
+                    assert!(body.contains("board_7"));
+                    assert!(body.contains("pin_55"));
+                    Ok(StatusCode::OK)
+                },
+            )
+            .await
+            .unwrap();
+
+        let repin_err = client
+            .repin_with(
+                "https://mock.pinterest.local/repin",
+                "board_7",
+                "pin_55",
+                |_| async move { Ok(StatusCode::FORBIDDEN) },
+            )
+            .await
+            .unwrap_err();
+        assert!(repin_err.to_string().contains("403"));
+
+        client
+            .create_pin_from_url_with(
+                "https://mock.pinterest.local/create",
+                "board_7",
+                "https://example.com/pic.jpg",
+                "My Pin",
+                "Desc",
+                "https://example.com",
+                |req| async move {
+                    assert_eq!(req.method(), reqwest::Method::POST);
+                    assert_eq!(req.url().path(), "/create");
+                    let body =
+                        std::str::from_utf8(req.body().unwrap().as_bytes().unwrap()).unwrap();
+                    assert!(body.contains("scraped"));
+                    assert!(body.contains("My+Pin"));
+                    assert!(body.contains("board_7"));
+                    Ok(StatusCode::OK)
+                },
+            )
+            .await
+            .unwrap();
+
+        let create_err = client
+            .create_pin_from_url_with(
+                "https://mock.pinterest.local/create",
+                "board_7",
+                "https://example.com/pic.jpg",
+                "My Pin",
+                "Desc",
+                "https://example.com",
+                |_| async move { Ok(StatusCode::INTERNAL_SERVER_ERROR) },
+            )
+            .await
+            .unwrap_err();
+        assert!(create_err.to_string().contains("500"));
+    });
+
+    let _ = std::fs::remove_dir_all(root);
+}

@@ -7,16 +7,27 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+pub fn feed_mode_label(feed_type: FeedType) -> &'static str {
+    match feed_type {
+        FeedType::BoardPins => "Пины доски",
+        FeedType::Recommendations => "Рекомендации",
+    }
+}
+
+pub fn toggle_feed_type(feed_type: FeedType) -> FeedType {
+    match feed_type {
+        FeedType::BoardPins => FeedType::Recommendations,
+        FeedType::Recommendations => FeedType::BoardPins,
+    }
+}
+
 pub fn render_feed_column(app: &PinterestApp, cx: &mut Context<PinterestApp>) -> impl IntoElement {
     let board_title = app
         .selected_board()
         .map(|b| b.name)
         .unwrap_or_else(|| "Выберите доску".into());
 
-    let mode_label = match app.feed_type {
-        FeedType::BoardPins => "Пины доски",
-        FeedType::Recommendations => "Рекомендации",
-    };
+    let mode_label = feed_mode_label(app.feed_type);
 
     div()
         .v_flex()
@@ -63,10 +74,7 @@ pub fn render_feed_column(app: &PinterestApp, cx: &mut Context<PinterestApp>) ->
                                 .xsmall()
                                 .label(mode_label)
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.feed_type = match this.feed_type {
-                                        FeedType::BoardPins => FeedType::Recommendations,
-                                        FeedType::Recommendations => FeedType::BoardPins,
-                                    };
+                                    this.feed_type = toggle_feed_type(this.feed_type);
                                     this.start_new_feed(false, cx);
                                 })),
                         )

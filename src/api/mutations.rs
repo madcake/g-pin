@@ -72,36 +72,63 @@ impl Drop for InFlightGuard {
 }
 
 impl PinterestClient {
-    pub async fn repin(&self, board_id: &str, pin_id: &str) -> Result<()> {
+    pub fn build_repin_request(
+        &self,
+        post_url: &str,
+        board_id: &str,
+        pin_id: &str,
+    ) -> Result<reqwest::Request> {
         let data_param = json!({
             "options": { "board_id": board_id, "pin_id": pin_id },
             "context": {}
         });
 
-        let res = self
+        Ok(self
             .http
-            .post("https://pinterest.com")
+            .post(post_url)
             .form(&[
                 ("source_url", format!("/pin/{}/", pin_id)),
                 ("data", data_param.to_string()),
             ])
-            .send()
-            .await?;
+            .build()?)
+    }
 
-        if !res.status().is_success() {
-            return Err(anyhow!("Ошибка репина: HTTP {}", res.status()));
+    pub async fn repin(&self, board_id: &str, pin_id: &str) -> Result<()> {
+        self.repin_with("https://pinterest.com", board_id, pin_id, |req| {
+            let client = self.clone();
+            async move { Ok(client.http.execute(req).await?.status()) }
+        })
+        .await
+    }
+
+    pub async fn repin_with<F, Fut>(
+        &self,
+        post_url: &str,
+        board_id: &str,
+        pin_id: &str,
+        executor: F,
+    ) -> Result<()>
+    where
+        F: FnOnce(reqwest::Request) -> Fut,
+        Fut: Future<Output = Result<reqwest::StatusCode>>,
+    {
+        let req = self.build_repin_request(post_url, board_id, pin_id)?;
+        let status = executor(req).await?;
+        if !status.is_success() {
+            return Err(anyhow!("Ошибка репина: HTTP {}", status));
         }
         Ok(())
     }
 
-    pub async fn create_pin_from_url(
+    pub fn build_create_pin_request(
         &self,
+        post_url: &str,
         board_id: &str,
         image_url: &str,
         title: &str,
         description: &str,
         link: &str,
-    ) -> Result<()> {
+    ) -> Result<reqwest::Request> {
         let data_param = json!({
             "options": {
                 "board_id": board_id,
@@ -114,18 +141,65 @@ impl PinterestClient {
             "context": {}
         });
 
-        let res = self
+        Ok(self
             .http
-            .post("https://pinterest.com")
+            .post(post_url)
             .form(&[
                 ("source_url", "/".to_string()),
                 ("data", data_param.to_string()),
             ])
-            .send()
-            .await?;
+            .build()?)
+    }
 
-        if !res.status().is_success() {
-            return Err(anyhow!("Ошибка создания пина: HTTP {}", res.status()));
+    pub async fn create_pin_from_url(
+        &self,
+        board_id: &str,
+        image_url: &str,
+        title: &str,
+        description: &str,
+        link: &str,
+    ) -> Result<()> {
+        self.create_pin_from_url_with(
+            "https://pinterest.com",
+            board_id,
+            image_url,
+            title,
+            description,
+            link,
+            |req| {
+                let client = self.clone();
+                async move { Ok(client.http.execute(req).await?.status()) }
+            },
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_pin_from_url_with<F, Fut>(
+        &self,
+        post_url: &str,
+        board_id: &str,
+        image_url: &str,
+        title: &str,
+        description: &str,
+        link: &str,
+        executor: F,
+    ) -> Result<()>
+    where
+        F: FnOnce(reqwest::Request) -> Fut,
+        Fut: Future<Output = Result<reqwest::StatusCode>>,
+    {
+        let req = self.build_create_pin_request(
+            post_url,
+            board_id,
+            image_url,
+            title,
+            description,
+            link,
+        )?;
+        let status = executor(req).await?;
+        if !status.is_success() {
+            return Err(anyhow!("Ошибка создания пина: HTTP {}", status));
         }
         Ok(())
     }

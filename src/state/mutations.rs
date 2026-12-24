@@ -1,6 +1,14 @@
 use super::PinterestApp;
 use gpui_kit::*;
 
+pub fn validate_new_pin_image_url(image_url: &str) -> std::result::Result<String, &'static str> {
+    let trimmed = image_url.trim();
+    if trimmed.is_empty() {
+        return Err("Укажите URL изображения для нового пина.");
+    }
+    Ok(trimmed.to_string())
+}
+
 impl PinterestApp {
     pub fn submit_new_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.add_form.is_submitting {
@@ -12,16 +20,19 @@ impl PinterestApp {
             return;
         };
 
-        let image_url = self.add_form.image_url.read(cx).value().trim().to_string();
+        let raw_image_url = self.add_form.image_url.read(cx).value().to_string();
         let title = self.add_form.title.read(cx).value().trim().to_string();
         let description = self.add_form.description.read(cx).value().trim().to_string();
         let link = self.add_form.link.read(cx).value().trim().to_string();
 
-        if image_url.is_empty() {
-            self.status_text = "Укажите URL изображения для нового пина.".into();
-            cx.notify();
-            return;
-        }
+        let image_url = match validate_new_pin_image_url(&raw_image_url) {
+            Ok(url) => url,
+            Err(msg) => {
+                self.status_text = msg.into();
+                cx.notify();
+                return;
+            }
+        };
 
         self.add_form.is_submitting = true;
         self.status_text = format!("Публикация пина в «{}»...", board.name);
