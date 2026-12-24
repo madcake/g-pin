@@ -25,10 +25,13 @@ fn decode_app_icon_rejects_invalid_bytes() {
 }
 
 #[test]
-fn macos_bundle_icon_and_plist_assets_exist_and_are_valid() {
+fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let icns_path = manifest_dir.join("assets/AppIcon.icns");
+    let ico_path = manifest_dir.join("assets/app_icon.ico");
+    let rc_path = manifest_dir.join("assets/windows_icon.rc");
     let plist_path = manifest_dir.join("assets/Info.plist");
+    let workflow_path = manifest_dir.join(".github/workflows/ci.yml");
 
     let icns_bytes = std::fs::read(&icns_path).expect("assets/AppIcon.icns must exist");
     assert!(icns_bytes.len() > 8);
@@ -36,7 +39,37 @@ fn macos_bundle_icon_and_plist_assets_exist_and_are_valid() {
     let declared_len = u32::from_be_bytes(icns_bytes[4..8].try_into().unwrap()) as usize;
     assert_eq!(declared_len, icns_bytes.len());
 
+    let ico_bytes = std::fs::read(&ico_path).expect("assets/app_icon.ico must exist");
+    assert!(ico_bytes.len() > 6);
+    // Windows ICONDIR header: reserved=0 (u16 LE), type=1 (u16 LE), image_count >= 1
+    assert_eq!(&ico_bytes[0..4], &[0, 0, 1, 0]);
+    let ico_count = u16::from_le_bytes([ico_bytes[4], ico_bytes[5]]);
+    assert!(ico_count >= 1);
+
+    let rc_text = std::fs::read_to_string(&rc_path).expect("assets/windows_icon.rc must exist");
+    assert!(rc_text.contains("ICON"));
+    assert!(rc_text.contains("app_icon.ico"));
+
     let plist_text = std::fs::read_to_string(&plist_path).expect("assets/Info.plist must exist");
     assert!(plist_text.contains("<key>CFBundleIconFile</key>"));
     assert!(plist_text.contains("<string>AppIcon</string>"));
+
+    let workflow =
+        std::fs::read_to_string(&workflow_path).expect(".github/workflows/ci.yml must exist");
+    for required in [
+        "macos-latest",
+        "windows-latest",
+        "cargo test",
+        "cargo clippy",
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "Grab Pinterest.app",
+        "grab-pinterest.exe",
+    ] {
+        assert!(
+            workflow.contains(required),
+            "CI workflow must contain {required}"
+        );
+    }
 }

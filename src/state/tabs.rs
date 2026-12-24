@@ -19,7 +19,10 @@ pub enum SavePinOutcome {
 }
 
 pub fn default_pin_save_dir() -> PathBuf {
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    if let Some(home) = home {
         let downloads = home.join("Downloads");
         if downloads.is_dir() {
             return downloads;
