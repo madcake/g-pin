@@ -1,0 +1,68 @@
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Board {
+    pub id: String,
+    pub name: String,
+    pub pin_count: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PinData {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub author: String,
+    pub board: String,
+    pub link: String,
+    pub pin_url: String,
+    pub preview_url: String,
+    pub orig_url: String,
+    pub repin_count: u64,
+}
+
+impl PinData {
+    pub fn display_title(&self, include_description: bool) -> String {
+        if !self.title.trim().is_empty() {
+            return self.title.trim().to_string();
+        }
+        if include_description && !self.description.trim().is_empty() {
+            return self.description.trim().to_string();
+        }
+        if !self.board.trim().is_empty() && self.board != "—" {
+            return self.board.trim().to_string();
+        }
+        if !self.author.trim().is_empty() && self.author != "Неизвестен" {
+            return self.author.trim().to_string();
+        }
+        format!("Пин {}", self.id)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FeedType {
+    BoardPins,
+    Recommendations,
+}
+
+impl FeedType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            FeedType::BoardPins => "pins",
+            FeedType::Recommendations => "recs",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct OpenPinTab {
+    pub pin: PinData,
+    pub preview_path: Option<PathBuf>,
+    pub orig_path: Option<PathBuf>,
+    pub is_loading_orig: bool,
+    pub recommendations: Vec<(PinData, Option<PathBuf>)>,
+    pub rec_bookmark: Option<String>,
+    pub is_loading_recs: bool,
+    pub repin_status: Option<String>,
+}
