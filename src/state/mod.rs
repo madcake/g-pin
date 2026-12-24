@@ -7,7 +7,9 @@ use crate::api::PinterestClient;
 use crate::cache::AppCache;
 use crate::models::{Board, FeedType, OpenPinTab, PinData};
 use crate::ui::add_pin_modal::AddPinForm;
+use crate::ui::feed_delegate::FeedDelegate;
 use gpui_kit::component::input::InputState;
+use gpui_kit::component::list::{ListEvent, ListState};
 use gpui_kit::component::select::{SelectItem, SelectState};
 use gpui_kit::*;
 use std::path::PathBuf;
@@ -69,7 +71,8 @@ pub struct PinterestApp {
     pub current_bookmark: Option<String>,
     pub cache_offset: usize,
     pub has_more: bool,
-    pub list_scroll_handle: UniformListScrollHandle,
+    pub feed_list: Entity<ListState<FeedDelegate>>,
+    pub _feed_list_subscription: Subscription,
 
     // Колонка 3: Детали пина (занимает всю оставшуюся ширину + ресайз)
     pub col2_width: f32,
@@ -96,6 +99,24 @@ impl PinterestApp {
         let repin_board_select =
             cx.new(|cx| SelectState::new(Vec::new(), None, window, cx).searchable(true));
         let add_form = AddPinForm::new(window, cx);
+        let col2_width: f32 = 400.0;
+        let card_width = (col2_width - 32.0).max(220.0);
+        let app_weak = cx.weak_entity();
+        let feed_list = cx.new(|cx| ListState::new(FeedDelegate::new(app_weak, card_width), window, cx));
+        let _feed_list_subscription = cx.subscribe(&feed_list, |this, _, event: &ListEvent, cx| {
+            match event {
+                ListEvent::Select(ix) | ListEvent::Confirm(ix) => {
+                    if let Some((pin, path)) = this.feed_items.get(ix.row).cloned() {
+                        this.selected_feed_idx = Some(ix.row);
+                        this.open_pin_in_tab(pin, path, cx);
+                    }
+                }
+                ListEvent::Cancel => {
+                    this.selected_feed_idx = None;
+                    cx.notify();
+                }
+            }
+        });
 
         let saved = cache.load_session();
         let has_saved = saved.is_some();
@@ -119,8 +140,9 @@ impl PinterestApp {
             current_bookmark: None,
             cache_offset: 0,
             has_more: false,
-            list_scroll_handle: UniformListScrollHandle::new(),
-            col2_width: 400.0,
+            feed_list,
+            _feed_list_subscription,
+            col2_width,
             is_resizing_details: false,
             repin_board_select,
             open_tabs: Vec::new(),

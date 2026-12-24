@@ -6,3 +6,4 @@ pub mod recs_grid;
 pub mod sidebar;
 pub mod tab_bar;
 pub mod zoom_viewer;
+pub mod feed_delegate;
