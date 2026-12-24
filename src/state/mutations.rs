@@ -1,4 +1,5 @@
-use super::PinterestApp;
+use super::{PinterestApp, RepinFeedback};
+use crate::models::Board;
 use gpui_kit::*;
 
 pub fn validate_new_pin_image_url(image_url: &str) -> std::result::Result<String, &'static str> {
@@ -9,7 +10,103 @@ pub fn validate_new_pin_image_url(image_url: &str) -> std::result::Result<String
     Ok(trimmed.to_string())
 }
 
+pub fn validate_repin_target(
+    has_client: bool,
+    selected_board: Option<Board>,
+    pin_id: &str,
+) -> std::result::Result<Board, &'static str> {
+    if !has_client {
+        return Err("Сначала войдите в аккаунт Pinterest.");
+    }
+    if pin_id.trim().is_empty() {
+        return Err("Некорректный ID пина для сохранения.");
+    }
+    selected_board.ok_or("Выберите доску для сохранения пина.")
+}
+
+pub fn format_repin_result(
+    pin_id: &str,
+    board_name: &str,
+    result: &anyhow::Result<()>,
+) -> RepinFeedback {
+    match result {
+        Ok(()) => RepinFeedback {
+            pin_id: pin_id.to_string(),
+            is_error: false,
+            message: format!("Репин сохранён в «{}»", board_name),
+        },
+        Err(e) => RepinFeedback {
+            pin_id: pin_id.to_string(),
+            is_error: true,
+            message: format!("{}", e),
+        },
+    }
+}
+
 impl PinterestApp {
+    pub fn repin_pin(&mut self, pin_id: String, cx: &mut Context<Self>) {
+        if self.repinning_pin_id.is_some() {
+            return;
+        }
+
+        let board = match validate_repin_target(
+            self.client.is_some(),
+            self.selected_repin_board(cx),
+            &pin_id,
+        ) {
+            Ok(board) => board,
+            Err(msg) => {
+                self.status_text = msg.into();
+                self.repin_feedback = Some(RepinFeedback {
+                    pin_id,
+                    is_error: true,
+                    message: msg.into(),
+                });
+                cx.notify();
+                return;
+            }
+        };
+
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+
+        let board_id = board.id;
+        let board_name = board.name;
+        let rt = self.rt.clone();
+        let cache = self.cache.clone();
+
+        self.repinning_pin_id = Some(pin_id.clone());
+        self.repin_feedback = None;
+        self.status_text = format!("Сохранение в «{}»...", board_name);
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let board_id_req = board_id.clone();
+            let pin_id_req = pin_id.clone();
+            let res = rt
+                .spawn(async move { client.repin(&board_id_req, &pin_id_req).await })
+                .await;
+
+            let outcome: anyhow::Result<()> = match res {
+                Ok(inner) => inner,
+                Err(e) => Err(anyhow::anyhow!("Сбой задачи: {}", e)),
+            };
+            if outcome.is_ok() {
+                cache.clear_feed(&board_id, "pins");
+            }
+            let feedback = format_repin_result(&pin_id, &board_name, &outcome);
+
+            let _ = this.update(cx, |s, cx| {
+                s.repinning_pin_id = None;
+                s.status_text = feedback.message.clone();
+                s.repin_feedback = Some(feedback);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn submit_new_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.add_form.is_submitting {
             return;

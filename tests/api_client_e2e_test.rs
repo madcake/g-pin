@@ -1,6 +1,9 @@
 use grab_pinterest::api::boards::{
     parse_board_feed_response, parse_boards_response, parse_search_pins_response,
 };
+use grab_pinterest::api::mutations::{
+    parse_mutation_response, CREATE_PIN_ENDPOINT, REPIN_ENDPOINT,
+};
 use grab_pinterest::api::PinterestClient;
 use grab_pinterest::cache::AppCache;
 use grab_pinterest::models::{PinData, PinRecsSource};
@@ -406,10 +409,39 @@ fn mutations_build_expected_requests_and_handle_status_codes() {
     let (cache, root) = temp_cache("mutations");
     let client = PinterestClient::new(
         "alice".into(),
-        "csrftoken=tok99; _pinterest_sess=sess99".into(),
+        "csrftoken=\"tok99\"; _pinterest_sess=sess99".into(),
         cache,
     )
     .unwrap();
+
+    assert_eq!(
+        REPIN_ENDPOINT,
+        "https://www.pinterest.com/resource/RepinResource/create/"
+    );
+    assert_eq!(
+        CREATE_PIN_ENDPOINT,
+        "https://www.pinterest.com/resource/PinResource/create/"
+    );
+
+    let api_headers = PinterestClient::build_api_headers("csrftoken=\"tok99\"; _sess=1").unwrap();
+    assert_eq!(api_headers["origin"], "https://www.pinterest.com");
+    assert_eq!(api_headers["referer"], "https://www.pinterest.com/");
+    assert_eq!(api_headers["x-csrftoken"], "tok99");
+
+    let real_repin_req = client
+        .build_repin_request(REPIN_ENDPOINT, "board_7", "pin_55")
+        .unwrap();
+    assert_eq!(real_repin_req.method(), reqwest::Method::POST);
+    assert_eq!(
+        real_repin_req.url().as_str(),
+        "https://www.pinterest.com/resource/RepinResource/create/"
+    );
+    assert!(client
+        .build_repin_request(REPIN_ENDPOINT, "   ", "pin_55")
+        .is_err());
+    assert!(client
+        .build_repin_request(REPIN_ENDPOINT, "board_7", "")
+        .is_err());
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -419,37 +451,75 @@ fn mutations_build_expected_requests_and_handle_status_codes() {
     rt.block_on(async {
         client
             .repin_with(
-                "https://mock.pinterest.local/repin",
+                "https://mock.pinterest.local/resource/RepinResource/create/",
                 "board_7",
                 "pin_55",
                 |req| async move {
                     assert_eq!(req.method(), reqwest::Method::POST);
-                    assert_eq!(req.url().path(), "/repin");
+                    assert_eq!(req.url().path(), "/resource/RepinResource/create/");
                     let body =
                         std::str::from_utf8(req.body().unwrap().as_bytes().unwrap()).unwrap();
                     assert!(body.contains("source_url=%2Fpin%2Fpin_55%2F"));
                     assert!(body.contains("board_7"));
                     assert!(body.contains("pin_55"));
-                    Ok(StatusCode::OK)
+                    Ok((
+                        StatusCode::OK,
+                        json!({ "resource_response": { "data": { "id": "pin_55" } } }).to_string(),
+                    ))
                 },
             )
             .await
             .unwrap();
 
-        let repin_err = client
+        // HTML redirect page c HTTP 200 не должен считаться успешным репином
+        let html_err = client
             .repin_with(
-                "https://mock.pinterest.local/repin",
+                REPIN_ENDPOINT,
                 "board_7",
                 "pin_55",
-                |_| async move { Ok(StatusCode::FORBIDDEN) },
+                |_| async move { Ok((StatusCode::OK, "<!DOCTYPE html><html></html>".into())) },
             )
             .await
             .unwrap_err();
+        assert!(html_err.to_string().contains("не-JSON"));
+
+        // Ошибка в resource_response.error при HTTP 200 тоже должна возвращать Err
+        let api_err = client
+            .repin_with(REPIN_ENDPOINT, "board_7", "pin_55", |_| async move {
+                Ok((
+                    StatusCode::OK,
+                    json!({
+                        "resource_response": {
+                            "error": { "message": "CSRF verification failed" }
+                        }
+                    })
+                    .to_string(),
+                ))
+            })
+            .await
+            .unwrap_err();
+        assert!(api_err.to_string().contains("CSRF verification failed"));
+
+        let repin_err = client
+            .repin_with(REPIN_ENDPOINT, "board_7", "pin_55", |_| async move {
+                Ok((
+                    StatusCode::FORBIDDEN,
+                    json!({
+                        "resource_response": {
+                            "error": { "message": "Authorization failed" }
+                        }
+                    })
+                    .to_string(),
+                ))
+            })
+            .await
+            .unwrap_err();
         assert!(repin_err.to_string().contains("403"));
+        assert!(repin_err.to_string().contains("Authorization failed"));
 
         client
             .create_pin_from_url_with(
-                "https://mock.pinterest.local/create",
+                CREATE_PIN_ENDPOINT,
                 "board_7",
                 "https://example.com/pic.jpg",
                 "My Pin",
@@ -457,13 +527,16 @@ fn mutations_build_expected_requests_and_handle_status_codes() {
                 "https://example.com",
                 |req| async move {
                     assert_eq!(req.method(), reqwest::Method::POST);
-                    assert_eq!(req.url().path(), "/create");
+                    assert_eq!(req.url().path(), "/resource/PinResource/create/");
                     let body =
                         std::str::from_utf8(req.body().unwrap().as_bytes().unwrap()).unwrap();
                     assert!(body.contains("scraped"));
                     assert!(body.contains("My+Pin"));
                     assert!(body.contains("board_7"));
-                    Ok(StatusCode::OK)
+                    Ok((
+                        StatusCode::OK,
+                        json!({ "resource_response": { "data": { "id": "new_1" } } }).to_string(),
+                    ))
                 },
             )
             .await
@@ -471,18 +544,26 @@ fn mutations_build_expected_requests_and_handle_status_codes() {
 
         let create_err = client
             .create_pin_from_url_with(
-                "https://mock.pinterest.local/create",
+                CREATE_PIN_ENDPOINT,
                 "board_7",
                 "https://example.com/pic.jpg",
                 "My Pin",
                 "Desc",
                 "https://example.com",
-                |_| async move { Ok(StatusCode::INTERNAL_SERVER_ERROR) },
+                |_| async move { Ok((StatusCode::INTERNAL_SERVER_ERROR, "{}".into())) },
             )
             .await
             .unwrap_err();
         assert!(create_err.to_string().contains("500"));
     });
+
+    assert!(parse_mutation_response(StatusCode::OK, "", "репина").is_err());
+    assert!(parse_mutation_response(
+        StatusCode::OK,
+        r#"{"resource_response":{"status":"failure"}}"#,
+        "репина"
+    )
+    .is_err());
 
     let _ = std::fs::remove_dir_all(root);
 }

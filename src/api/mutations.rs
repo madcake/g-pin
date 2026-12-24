@@ -10,7 +10,71 @@ use tokio::sync::{Mutex, Semaphore, broadcast};
 use tokio::task::JoinSet;
 
 const MIN_VALID_IMAGE_BYTES: u64 = 256;
+pub const REPIN_ENDPOINT: &str = "https://www.pinterest.com/resource/RepinResource/create/";
+pub const CREATE_PIN_ENDPOINT: &str = "https://www.pinterest.com/resource/PinResource/create/";
 static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub fn parse_mutation_response(
+    status: reqwest::StatusCode,
+    body: &str,
+    action_label: &str,
+) -> Result<()> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return Err(anyhow!(
+            "Ошибка {}: пустой ответ сервера (HTTP {})",
+            action_label,
+            status
+        ));
+    }
+
+    let resp: serde_json::Value = match serde_json::from_str(trimmed) {
+        Ok(val) => val,
+        Err(_) => {
+            return Err(anyhow!(
+                "Ошибка {}: HTTP {}, неожиданный не-JSON ответ ({})",
+                action_label,
+                status,
+                &trimmed[..trimmed.len().min(120)]
+            ));
+        }
+    };
+
+    let err = &resp["resource_response"]["error"];
+    if !err.is_null() {
+        let err_msg = err["message"]
+            .as_str()
+            .or_else(|| err["message_detail"].as_str())
+            .or_else(|| err.as_str())
+            .unwrap_or("отклонено сервером Pinterest");
+        return Err(anyhow!(
+            "Ошибка {} (HTTP {}): {}",
+            action_label,
+            status,
+            err_msg
+        ));
+    }
+
+    if !status.is_success() {
+        return Err(anyhow!("Ошибка {}: HTTP {}", action_label, status));
+    }
+
+    if resp["resource_response"]["status"].as_str() == Some("failure") {
+        return Err(anyhow!(
+            "Ошибка {}: сервер вернул статус failure",
+            action_label
+        ));
+    }
+
+    if resp.get("resource_response").is_none() {
+        return Err(anyhow!(
+            "Ошибка {}: некорректная структура ответа сервера",
+            action_label
+        ));
+    }
+
+    Ok(())
+}
 
 async fn is_valid_cached_file(path: &Path) -> bool {
     tokio::fs::metadata(path)
@@ -78,8 +142,20 @@ impl PinterestClient {
         board_id: &str,
         pin_id: &str,
     ) -> Result<reqwest::Request> {
+        let board_id = board_id.trim();
+        let pin_id = pin_id.trim();
+        if board_id.is_empty() {
+            return Err(anyhow!("Не указан ID доски для репина"));
+        }
+        if pin_id.is_empty() {
+            return Err(anyhow!("Не указан ID пина для репина"));
+        }
+
         let data_param = json!({
-            "options": { "board_id": board_id, "pin_id": pin_id },
+            "options": {
+                "board_id": board_id,
+                "pin_id": pin_id,
+            },
             "context": {}
         });
 
@@ -94,9 +170,14 @@ impl PinterestClient {
     }
 
     pub async fn repin(&self, board_id: &str, pin_id: &str) -> Result<()> {
-        self.repin_with("https://pinterest.com", board_id, pin_id, |req| {
+        self.repin_with(REPIN_ENDPOINT, board_id, pin_id, |req| {
             let client = self.clone();
-            async move { Ok(client.http.execute(req).await?.status()) }
+            async move {
+                let res = client.http.execute(req).await?;
+                let status = res.status();
+                let body = res.text().await?;
+                Ok((status, body))
+            }
         })
         .await
     }
@@ -110,14 +191,11 @@ impl PinterestClient {
     ) -> Result<()>
     where
         F: FnOnce(reqwest::Request) -> Fut,
-        Fut: Future<Output = Result<reqwest::StatusCode>>,
+        Fut: Future<Output = Result<(reqwest::StatusCode, String)>>,
     {
         let req = self.build_repin_request(post_url, board_id, pin_id)?;
-        let status = executor(req).await?;
-        if !status.is_success() {
-            return Err(anyhow!("Ошибка репина: HTTP {}", status));
-        }
-        Ok(())
+        let (status, body) = executor(req).await?;
+        parse_mutation_response(status, &body, "репина")
     }
 
     pub fn build_create_pin_request(
@@ -160,7 +238,7 @@ impl PinterestClient {
         link: &str,
     ) -> Result<()> {
         self.create_pin_from_url_with(
-            "https://pinterest.com",
+            CREATE_PIN_ENDPOINT,
             board_id,
             image_url,
             title,
@@ -168,7 +246,12 @@ impl PinterestClient {
             link,
             |req| {
                 let client = self.clone();
-                async move { Ok(client.http.execute(req).await?.status()) }
+                async move {
+                    let res = client.http.execute(req).await?;
+                    let status = res.status();
+                    let body = res.text().await?;
+                    Ok((status, body))
+                }
             },
         )
         .await
@@ -187,7 +270,7 @@ impl PinterestClient {
     ) -> Result<()>
     where
         F: FnOnce(reqwest::Request) -> Fut,
-        Fut: Future<Output = Result<reqwest::StatusCode>>,
+        Fut: Future<Output = Result<(reqwest::StatusCode, String)>>,
     {
         let req = self.build_create_pin_request(
             post_url,
@@ -197,11 +280,8 @@ impl PinterestClient {
             description,
             link,
         )?;
-        let status = executor(req).await?;
-        if !status.is_success() {
-            return Err(anyhow!("Ошибка создания пина: HTTP {}", status));
-        }
-        Ok(())
+        let (status, body) = executor(req).await?;
+        parse_mutation_response(status, &body, "создания пина")
     }
 
     async fn fetch_image_bytes(&self, url: &str) -> Result<Vec<u8>> {

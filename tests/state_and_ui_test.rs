@@ -3,7 +3,9 @@ use gpui_kit::component::IndexPath;
 use grab_pinterest::models::{Board, FeedType, PinData, PinRecsSource};
 use grab_pinterest::state::auth::{build_board_select_items, validate_login_credentials};
 use grab_pinterest::state::feed::next_feed_index;
-use grab_pinterest::state::mutations::validate_new_pin_image_url;
+use grab_pinterest::state::mutations::{
+    format_repin_result, validate_new_pin_image_url, validate_repin_target,
+};
 use grab_pinterest::state::tabs::{
     append_unique_recommendations, compute_clamped_pan, compute_next_zoom,
     next_active_tab_after_close,
@@ -179,4 +181,33 @@ fn auth_and_new_pin_validation_and_ui_labels_work() {
         recs_source_label(&PinRecsSource::SearchFallback("posters".into())),
         "поиск по метаданным"
     );
+}
+
+#[test]
+fn repin_validation_and_feedback_formatting_work() {
+    let board = Board {
+        id: "b42".into(),
+        name: "Architecture".into(),
+        pin_count: 11,
+    };
+
+    assert!(validate_repin_target(false, Some(board.clone()), "p1").is_err());
+    assert!(validate_repin_target(true, Some(board.clone()), "  ").is_err());
+    assert!(validate_repin_target(true, None, "p1").is_err());
+    let validated = validate_repin_target(true, Some(board), "p1").unwrap();
+    assert_eq!(validated.id, "b42");
+
+    let ok_fb = format_repin_result("p1", "Architecture", &Ok(()));
+    assert!(!ok_fb.is_error);
+    assert_eq!(ok_fb.pin_id, "p1");
+    assert!(ok_fb.message.contains("Architecture"));
+
+    let err_fb = format_repin_result(
+        "p1",
+        "Architecture",
+        &Err(anyhow::anyhow!("HTTP 403 Forbidden")),
+    );
+    assert!(err_fb.is_error);
+    assert_eq!(err_fb.pin_id, "p1");
+    assert!(err_fb.message.contains("403"));
 }

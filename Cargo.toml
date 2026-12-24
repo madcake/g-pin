@@ -2,6 +2,8 @@
 name = "grab-pinterest"
 version = "0.1.0"
 edition = "2021"
+description = "Fast desktop Pinterest browser, board/recommendation viewer, and downloader built with Rust and GPUI."
+readme = "README.md"
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }

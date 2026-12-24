@@ -31,7 +31,8 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
     let ico_path = manifest_dir.join("assets/app_icon.ico");
     let rc_path = manifest_dir.join("assets/windows_icon.rc");
     let plist_path = manifest_dir.join("assets/Info.plist");
-    let workflow_path = manifest_dir.join(".github/workflows/ci.yml");
+    let ci_workflow_path = manifest_dir.join(".github/workflows/ci.yml");
+    let release_workflow_path = manifest_dir.join(".github/workflows/release.yml");
 
     let icns_bytes = std::fs::read(&icns_path).expect("assets/AppIcon.icns must exist");
     assert!(icns_bytes.len() > 8);
@@ -54,11 +55,12 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
     assert!(plist_text.contains("<key>CFBundleIconFile</key>"));
     assert!(plist_text.contains("<string>AppIcon</string>"));
 
-    let workflow =
-        std::fs::read_to_string(&workflow_path).expect(".github/workflows/ci.yml must exist");
+    let ci_workflow =
+        std::fs::read_to_string(&ci_workflow_path).expect(".github/workflows/ci.yml must exist");
     for required in [
         "macos-latest",
         "windows-latest",
+        "Swatinem/rust-cache@v2",
         "cargo test",
         "cargo clippy",
         "aarch64-apple-darwin",
@@ -68,8 +70,28 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
         "grab-pinterest.exe",
     ] {
         assert!(
-            workflow.contains(required),
+            ci_workflow.contains(required),
             "CI workflow must contain {required}"
+        );
+    }
+
+    let release_workflow = std::fs::read_to_string(&release_workflow_path)
+        .expect(".github/workflows/release.yml must exist");
+    for required in [
+        "tags: [\"v*\"]",
+        "contents: write",
+        "Swatinem/rust-cache@v2",
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "grab-pinterest-macos-",
+        "grab-pinterest-windows-x86_64.zip",
+        "SHA256SUMS.txt",
+        "gh release create",
+    ] {
+        assert!(
+            release_workflow.contains(required),
+            "Release workflow must contain {required}"
         );
     }
 }

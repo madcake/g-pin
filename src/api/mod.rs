@@ -4,7 +4,7 @@ pub mod parser;
 
 use crate::cache::AppCache;
 use anyhow::Result;
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, COOKIE, REFERER, USER_AGENT};
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, COOKIE, ORIGIN, REFERER, USER_AGENT};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -38,7 +38,11 @@ impl PinterestClient {
     pub fn build_api_headers(cookie_header: &str) -> Result<HeaderMap> {
         let csrf_token = cookie_header
             .split(';')
-            .find_map(|part| part.trim().strip_prefix("csrftoken=").map(str::to_string))
+            .find_map(|part| {
+                part.trim()
+                    .strip_prefix("csrftoken=")
+                    .map(|val| val.trim().trim_matches('"').to_string())
+            })
             .unwrap_or_default();
 
         let mut api_headers = HeaderMap::new();
@@ -48,6 +52,7 @@ impl PinterestClient {
             HeaderValue::from_static("application/json, text/javascript, */*; q=0.01"),
         );
         api_headers.insert(REFERER, HeaderValue::from_static("https://www.pinterest.com/"));
+        api_headers.insert(ORIGIN, HeaderValue::from_static("https://www.pinterest.com"));
         api_headers.insert("X-Requested-With", HeaderValue::from_static("XMLHttpRequest"));
         api_headers.insert("X-Pinterest-AppState", HeaderValue::from_static("active"));
         api_headers.insert(

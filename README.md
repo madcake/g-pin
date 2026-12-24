@@ -1,0 +1,91 @@
+# Grab Pinterest (`grab-pinterest`)
+
+Fast, GPU-accelerated desktop client for browsing Pinterest boards, exploring recommendations, inspecting high-resolution originals, and saving or repinning pins — built in Rust with [GPUI / `gpui-kit`](https://github.com/zed-industries/zed).
+
+## Features
+
+- **Three-column desktop workspace**:
+  - **Sidebar**: Cookie-based Pinterest session authentication, searchable boards list (`gpui-kit` `List`), and board pin counts.
+  - **Resizable Feed Column**: Virtualized feed switching between **Board Pins** (`Пины доски`) and **Board Recommendations** (`Рекомендации`) with incremental pagination and cached previews.
+  - **Pin Details & Multi-Tab Viewer**: Open multiple pins in tabs, toggle original (`orig`) image loading, zoom (`50%`–`400%` via buttons, double-click, or `Cmd/Ctrl + Scroll`) and pan zoomed images by dragging.
+- **Smart Pin Recommendations**:
+  - Multi-stage recommendation cascade (`RelatedPinFeedResource` -> `RelatedModulesResource` -> metadata `BaseSearchResource` fallback) displayed in a dynamic 2-column masonry-style `GridLayout` with source badges and pagination.
+- **Pin Actions & Publishing**:
+  - **Save to board (Repin)** via `RepinResource/create/` with searchable board selector and inline status/error feedback.
+  - **Download original** to disk with native file save dialog and remembered last save directory.
+  - **Add Pin from URL** modal (`PinResource/create/`).
+  - **Open in browser** directly on `pinterest.com`.
+- **Keyboard Navigation**:
+  - `Up` / `Down` — step through pins in the feed
+  - `Ctrl+Tab` / `Ctrl+Shift+Tab` — switch open pin tabs
+  - `Cmd+W` / `Ctrl+W` — close active tab (`Cmd+Shift+W` / `Ctrl+Shift+W` — close all tabs)
+  - `Cmd+R` / `F5` — refresh current board feed
+  - `Esc` — refocus main workspace or close active tab
+  - `Cmd+Q` / `Ctrl+Q` — quit
+- **Local Caching & Session Persistence**:
+  - Singleflight in-flight image deduplication + bounded concurrent preview fetching (`cache/images/`).
+  - Feed and session/app state persistence (`cache/feeds/`, `cred_root/rust_session.json`, `cred_root/app_state.json`) restoring selected board, open pin tabs, active pin, and save dialog directory across restarts.
+- **Cross-Platform Desktop Support**:
+  - Native macOS Dock icon + `.app` bundle metadata and Windows `.exe` embedded `.ico` resource built via GitHub Actions for macOS (`arm64`, `x86_64`) and Windows (`x86_64`).
+
+## Authentication Setup
+
+Grab Pinterest uses your existing Pinterest web session:
+
+1. Sign in to [pinterest.com](https://www.pinterest.com/) in your browser.
+2. Open DevTools -> Application/Storage -> Cookies (or Network tab headers) and copy:
+   - your Pinterest **username**
+   - the full `Cookie` header string (must include `csrftoken` and session cookies)
+3. Paste them into the sidebar login form and click **Войти**.
+
+Credentials are stored locally in `cred_root/rust_session.json` and should never be committed.
+
+## Build & Run
+
+### Prerequisites
+
+- Rust toolchain (`stable`) with `cargo`
+- macOS or Windows desktop environment (GPU rendering via GPUI)
+
+### Commands
+
+```bash
+# Run in development mode
+cargo run
+
+# Build release binary
+cargo build --release
+
+# Check, lint, and run tests
+cargo check --all-targets
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+## Project Structure
+
+```text
+├── .github/workflows/
+│   ├── ci.yml                 # PR & branch CI (check, clippy, test, macOS/Windows builds)
+│   └── release.yml            # Tag/manual release workflow (builds + SHA256SUMS + GitHub Release)
+├── assets/                    # App icons (.png, .icns, .ico), Info.plist, Windows .rc
+├── build.rs                   # Embeds Windows application icon resource
+├── src/
+│   ├── api/                   # Pinterest HTTP client, parser, boards/recs & mutations
+│   ├── state/                 # GPUI app state (auth, feed, tabs, mutations, persistence)
+│   ├── ui/                    # Sidebar, virtualized feed, details/zoom viewer, recs grid, tabs
+│   ├── app_icon.rs            # Window & macOS Dock icon helpers
+│   ├── cache.rs               # Session, app state, feed JSON, and image cache
+│   ├── models.rs              # Core data structures (Board, PinData, OpenPinTab, etc.)
+│   └── main.rs                # Application bootstrap & keybindings
+└── tests/                     # Integration & unit tests across API, cache, state, and UI helpers
+```
+
+## CI / Releases
+
+Every push and pull request runs `cargo check`, `cargo clippy -- -D warnings`, and `cargo test` on `macos-latest` and `windows-latest`, and builds downloadable artifacts:
+- `grab-pinterest-macos-arm64.zip` (`Grab Pinterest.app`)
+- `grab-pinterest-macos-x86_64.zip` (`Grab Pinterest.app`)
+- `grab-pinterest-windows-x86_64.zip` (`grab-pinterest.exe`)
+
+Pushing a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) or triggering the **Release** workflow manually creates a GitHub Release with all platform archives and `SHA256SUMS.txt`.

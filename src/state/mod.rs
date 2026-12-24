@@ -32,6 +32,13 @@ actions!(
 );
 
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepinFeedback {
+    pub pin_id: String,
+    pub is_error: bool,
+    pub message: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct BoardSelectItem {
     pub board: Board,
@@ -80,6 +87,8 @@ pub struct PinterestApp {
     pub col2_width: f32,
     pub is_resizing_details: bool,
     pub repin_board_select: Entity<SelectState<Vec<BoardSelectItem>>>,
+    pub repinning_pin_id: Option<String>,
+    pub repin_feedback: Option<RepinFeedback>,
     pub open_tabs: Vec<OpenPinTab>,
     pub active_tab_idx: Option<usize>,
     pub tab_bar_scroll: ScrollHandle,
@@ -184,6 +193,8 @@ impl PinterestApp {
             col2_width,
             is_resizing_details: false,
             repin_board_select,
+            repinning_pin_id: None,
+            repin_feedback: None,
             open_tabs: Vec::new(),
             active_tab_idx: None,
             tab_bar_scroll: ScrollHandle::new(),
