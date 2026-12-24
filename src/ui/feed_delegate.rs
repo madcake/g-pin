@@ -7,13 +7,13 @@ use gpui_kit::*;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-const CARD_PADDING_H: f32 = 16.0;
-const CARD_PADDING_V: f32 = 16.0;
-const CARD_GAP: f32 = 8.0;
-const TITLE_HEIGHT: f32 = 32.0;
-const CARD_MARGIN_V: f32 = 8.0;
-const DEFAULT_IMAGE_HEIGHT: f32 = 220.0;
-const LOADING_CARD_HEIGHT: f32 = 64.0;
+pub const CARD_PADDING_H: f32 = 16.0;
+pub const CARD_PADDING_V: f32 = 16.0;
+pub const CARD_GAP: f32 = 8.0;
+pub const TITLE_HEIGHT: f32 = 32.0;
+pub const CARD_MARGIN_V: f32 = 8.0;
+pub const DEFAULT_IMAGE_HEIGHT: f32 = 220.0;
+pub const LOADING_CARD_HEIGHT: f32 = 64.0;
 
 #[derive(Clone)]
 pub struct FeedItemEntry {
@@ -105,7 +105,12 @@ pub fn render_feed_virtual_list(
                         && this.has_more
                         && range.end + 4 >= this.feed_items.len()
                     {
-                        this.load_next_batch(cx);
+                        cx.spawn(async move |this, cx| {
+                            let _ = this.update(cx, |app, cx| {
+                                app.load_next_batch(cx);
+                            });
+                        })
+                        .detach();
                     }
 
                     range
@@ -140,6 +145,7 @@ pub fn render_feed_virtual_list(
                             let title = pin.display_title(true);
 
                             div()
+                                .id(("feed-pin", idx))
                                 .w_full()
                                 .py_1()
                                 .child(
@@ -208,3 +214,4 @@ pub fn render_feed_virtual_list(
         .child(Scrollbar::vertical(&app.feed_scroll_handle).viewport_from_layout())
         .into_any_element()
 }
+

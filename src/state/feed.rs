@@ -70,7 +70,12 @@ impl PinterestApp {
                         FeedType::BoardPins => {
                             client.fetch_board_feed(&board.id, &board.name, bookmark).await?
                         }
-                        FeedType::Recommendations => client.search_pins(&board.name, bookmark).await?,
+                        FeedType::Recommendations => {
+                            let reset_bookmark = bookmark.is_none();
+                            client
+                                .board_recommendations(&board.id, 50, bookmark, reset_bookmark)
+                                .await?
+                        }
                     };
 
                     cache.append_feed(&board.id, feed_type.as_str(), &pins);
