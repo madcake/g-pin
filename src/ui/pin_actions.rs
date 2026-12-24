@@ -11,9 +11,9 @@ pub fn render_pin_actions_and_meta(
     tab: &OpenPinTab,
     cx: &mut Context<PinterestApp>,
 ) -> impl IntoElement {
-    let display_img = tab.orig_path.clone().or_else(|| tab.preview_path.clone());
     let repin_pin_id = tab.pin.id.clone();
     let save_pin_id = tab.pin.id.clone();
+    let display_img = tab.orig_path.clone().or_else(|| tab.preview_path.clone());
     let open_pin_url = tab.pin.pin_url.clone();
 
     div()
@@ -79,15 +79,8 @@ pub fn render_pin_actions_and_meta(
                         .small()
                         .icon(IconName::ArrowDown)
                         .label("Скачать оригинал")
-                        .on_click(cx.listener(move |_, _, _, _| {
-                            if let Some(src) = &display_img {
-                                if let Some(dest) = rfd::FileDialog::new()
-                                    .set_file_name(format!("pin_{}.jpg", save_pin_id))
-                                    .save_file()
-                                {
-                                    let _ = std::fs::copy(src, dest);
-                                }
-                            }
+                        .on_click(cx.listener(move |state, _, _, cx| {
+                            state.save_pin_original(save_pin_id.clone(), display_img.clone(), cx);
                         })),
                 )
                 .child(
@@ -96,8 +89,8 @@ pub fn render_pin_actions_and_meta(
                         .small()
                         .icon(IconName::ExternalLink)
                         .label("В браузере")
-                        .on_click(cx.listener(move |_, _, _, _| {
-                            let _ = open::that(&open_pin_url);
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.open_url(&open_pin_url);
                         })),
                 ),
         )

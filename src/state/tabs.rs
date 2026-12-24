@@ -3,14 +3,97 @@ use crate::api::PinterestClient;
 use crate::models::{OpenPinTab, PinData, PinRecsSource};
 use crate::ui::recs_grid::{RECS_GRID_COLS, build_recs_grid_areas};
 use gpui_kit::component::grid_layout::GridLayoutState;
-use gpui_kit::{AppContext as _, Context, Point, Pixels};
-use std::path::PathBuf;
+use gpui_kit::{AppContext as _, Context, Pixels, Point};
+use std::future::Future;
+use std::path::{Path, PathBuf};
 use tokio::task::JoinSet;
 
 const BASE_IMAGE_WIDTH: f32 = 460.0;
 const VIEWPORT_WIDTH: f32 = 496.0;
 const VIEWPORT_HEIGHT: f32 = 540.0;
 const PIN_RECS_PAGE_SIZE: usize = 25;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SavePinOutcome {
+    Saved(PathBuf),
+    Cancelled,
+    MissingSource,
+}
+
+pub fn default_pin_save_dir() -> PathBuf {
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        let downloads = home.join("Downloads");
+        if downloads.is_dir() {
+            return downloads;
+        }
+        if home.is_dir() {
+            return home;
+        }
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+pub fn suggested_pin_filename(pin_id: &str, src: &Path) -> String {
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .filter(|e| matches!(e.as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif"))
+        .unwrap_or_else(|| "jpg".to_string());
+    let safe_id: String = pin_id
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    let base = if safe_id.is_empty() {
+        "image"
+    } else {
+        safe_id.as_str()
+    };
+    format!("pin_{}.{}", base, ext)
+}
+
+pub fn prepare_pin_save_prompt_args(pin_id: &str, src: &Path) -> (PathBuf, String) {
+    (default_pin_save_dir(), suggested_pin_filename(pin_id, src))
+}
+
+pub async fn execute_pin_save<F>(
+    src: Option<PathBuf>,
+    prompt_future: F,
+    rt: tokio::runtime::Handle,
+) -> anyhow::Result<SavePinOutcome>
+where
+    F: Future<Output = anyhow::Result<Option<PathBuf>>>,
+{
+    let Some(src_path) = src else {
+        return Ok(SavePinOutcome::MissingSource);
+    };
+    let Some(dest_path) = prompt_future.await? else {
+        return Ok(SavePinOutcome::Cancelled);
+    };
+    let dest_for_copy = dest_path.clone();
+    rt.spawn(async move {
+        tokio::fs::copy(&src_path, &dest_for_copy).await?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+
+    Ok(SavePinOutcome::Saved(dest_path))
+}
+
+pub fn pin_save_status_message(result: &anyhow::Result<SavePinOutcome>) -> Option<String> {
+    match result {
+        Ok(SavePinOutcome::Saved(dest)) => {
+            let name = dest
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("файл");
+            Some(format!("Сохранено: {}", name))
+        }
+        Ok(SavePinOutcome::Cancelled) => None,
+        Ok(SavePinOutcome::MissingSource) => Some("Изображение ещё не загружено".to_string()),
+        Err(e) => Some(format!("Ошибка сохранения: {}", e)),
+    }
+}
 
 async fn download_pin_previews_concurrent(
     client: &PinterestClient,
@@ -76,7 +159,6 @@ impl PinterestApp {
             rec_source: PinRecsSource::RelatedPinFeed,
             is_loading_recs: true,
             recs_error: None,
-            repin_status: None,
         });
         self.active_tab_idx = Some(self.open_tabs.len() - 1);
         cx.notify();
@@ -358,6 +440,46 @@ impl PinterestApp {
             Some(idx.min(self.open_tabs.len() - 1))
         };
         cx.notify();
+    }
+
+    pub fn save_pin_original(
+        &mut self,
+        pin_id: String,
+        src: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(src_path) = src else {
+            if let Some(msg) = pin_save_status_message(&Ok(SavePinOutcome::MissingSource)) {
+                self.status_text = msg;
+                cx.notify();
+            }
+            return;
+        };
+
+        let (dir, suggested_name) = prepare_pin_save_prompt_args(&pin_id, &src_path);
+        let prompt_rx = cx.prompt_for_new_path(&dir, Some(&suggested_name));
+        let rt = self.rt.clone();
+
+        cx.spawn(async move |this, cx| {
+            let res = execute_pin_save(
+                Some(src_path),
+                async move {
+                    prompt_rx
+                        .await
+                        .map_err(|_| anyhow::anyhow!("Диалог сохранения был прерван"))?
+                },
+                rt,
+            )
+            .await;
+
+            if let Some(msg) = pin_save_status_message(&res) {
+                let _ = this.update(cx, |state, cx| {
+                    state.status_text = msg;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 }
 
