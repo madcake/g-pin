@@ -54,8 +54,16 @@ impl PinterestApp {
                         });
 
                         let first_board_id = boards.first().map(|b| b.id.clone());
-                        state.boards = boards;
-                        state.selected_board_id = first_board_id;
+                        state.boards = boards.clone();
+                        state.selected_board_id = first_board_id.clone();
+                        state.boards_list.update(cx, |list, cx| {
+                            list.delegate_mut().set_boards(boards, "");
+                            let first = first_board_id
+                                .as_deref()
+                                .and_then(|id| list.delegate().index_of_board(id));
+                            list.set_selected_index(first, window, cx);
+                            cx.notify();
+                        });
 
                         if state.selected_board_id.is_some() {
                             state.start_new_feed(false, cx);

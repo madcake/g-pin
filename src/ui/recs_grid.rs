@@ -1,4 +1,4 @@
-use crate::models::{OpenPinTab, PinData};
+use crate::models::{OpenPinTab, PinData, PinRecsSource};
 use crate::state::PinterestApp;
 use gpui_kit::component::button::*;
 use gpui_kit::component::grid_layout::{GridArea, GridItem, grid_layout};
@@ -12,10 +12,11 @@ pub const RECS_ROW_HEIGHT_REMS: f32 = 1.5;
 pub const RECS_ROW_HEIGHT_PX: f32 = RECS_ROW_HEIGHT_REMS * 16.0;
 pub const RECS_GRID_GAP_PX: f32 = 8.0;
 pub const RECS_REF_IMAGE_WIDTH: f32 = 300.0;
-pub const RECS_CARD_CHROME_HEIGHT: f32 = 54.0;
+pub const RECS_CARD_CHROME_HEIGHT: f32 = 72.0;
 pub const RECS_DEFAULT_IMAGE_HEIGHT: f32 = 200.0;
 pub const RECS_TITLE_HEIGHT: f32 = 32.0;
-pub const RECS_MIN_ROW_SPAN: usize = 3;
+pub const RECS_META_HEIGHT: f32 = 16.0;
+pub const RECS_MIN_ROW_SPAN: usize = 4;
 
 pub fn rec_grid_item_id(idx: usize, pin_id: &str) -> SharedString {
     SharedString::from(format!("rec-{idx}-{pin_id}"))
@@ -61,8 +62,25 @@ pub fn build_recs_grid_areas(recommendations: &[(PinData, Option<PathBuf>)]) -> 
     areas
 }
 
+fn recs_source_label(source: &PinRecsSource) -> &'static str {
+    match source {
+        PinRecsSource::RelatedPinFeed => "визуально похожие",
+        PinRecsSource::RelatedModules => "связанные модули",
+        PinRecsSource::SearchFallback(_) => "поиск по метаданным",
+    }
+}
+
 pub fn render_recs_section(tab: &OpenPinTab, cx: &mut Context<PinterestApp>) -> impl IntoElement {
     let grid_id = SharedString::from(format!("recs-grid-{}", tab.pin.id));
+    let count_label = if tab.recommendations.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " ({} · {})",
+            tab.recommendations.len(),
+            recs_source_label(&tab.rec_source)
+        )
+    };
 
     div()
         .v_flex()
@@ -70,10 +88,85 @@ pub fn render_recs_section(tab: &OpenPinTab, cx: &mut Context<PinterestApp>) -> 
         .mt_2()
         .child(
             div()
-                .text_sm()
-                .font_weight(FontWeight::BOLD)
-                .text_color(cx.theme().foreground)
-                .child("Похожие пины"),
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(cx.theme().foreground)
+                                .child("Похожие пины"),
+                        )
+                        .when(!count_label.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(count_label),
+                            )
+                        }),
+                )
+                .child(
+                    Button::new("btn-refresh-recs")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::RefreshCw)
+                        .disabled(tab.is_loading_recs)
+                        .on_click(cx.listener(|state, _, _, cx| state.refresh_active_tab_recs(cx))),
+                ),
+        )
+        .when(
+            tab.recommendations.is_empty() && tab.is_loading_recs,
+            |col| {
+                col.child(
+                    div()
+                        .p_4()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().secondary)
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .h_flex()
+                        .justify_center()
+                        .child("Подбираем похожие пины..."),
+                )
+            },
+        )
+        .when_some(tab.recs_error.clone(), |col, err| {
+            col.child(
+                div()
+                    .p_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().danger)
+                    .bg(cx.theme().secondary)
+                    .text_xs()
+                    .text_color(cx.theme().danger)
+                    .child(format!("Не удалось загрузить рекомендации: {}", err)),
+            )
+        })
+        .when(
+            tab.recommendations.is_empty() && !tab.is_loading_recs && tab.recs_error.is_none(),
+            |col| {
+                col.child(
+                    div()
+                        .p_3()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().secondary)
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Похожие пины не найдены"),
+                )
+            },
         )
         .when(!tab.recommendations.is_empty(), |col| {
             col.child(
@@ -87,15 +180,19 @@ pub fn render_recs_section(tab: &OpenPinTab, cx: &mut Context<PinterestApp>) -> 
                             .map(|(idx, (rec_pin, rec_path))| {
                                 let rec_title: String =
                                     rec_pin.display_title(true).chars().take(55).collect();
+                                let meta_text = if rec_pin.repin_count > 0 {
+                                    format!("{} · ↻ {}", rec_pin.author, rec_pin.repin_count)
+                                } else {
+                                    rec_pin.author.clone()
+                                };
                                 let click_pin = rec_pin.clone();
                                 let click_path = rec_path.clone();
                                 let item_id = rec_grid_item_id(idx, &rec_pin.id);
+                                let hover_border = cx.theme().primary;
 
                                 GridItem::new(item_id)
                                     .rounded_md()
                                     .bg(cx.theme().secondary)
-                                    .border_1()
-                                    .border_color(cx.theme().border)
                                     .overflow_hidden()
                                     .cursor_pointer()
                                     .child(
@@ -104,6 +201,10 @@ pub fn render_recs_section(tab: &OpenPinTab, cx: &mut Context<PinterestApp>) -> 
                                             .size_full()
                                             .p_2()
                                             .gap_1()
+                                            .rounded_md()
+                                            .border_1()
+                                            .border_color(cx.theme().border)
+                                            .hover(move |s| s.border_color(hover_border))
                                             .on_mouse_down(
                                                 MouseButton::Left,
                                                 cx.listener(move |state, _, _, cx| {
@@ -133,24 +234,37 @@ pub fn render_recs_section(tab: &OpenPinTab, cx: &mut Context<PinterestApp>) -> 
                                                     .overflow_hidden()
                                                     .text_color(cx.theme().foreground)
                                                     .child(rec_title),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .text_xs()
+                                                    .h(px(RECS_META_HEIGHT))
+                                                    .overflow_hidden()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(meta_text),
                                             ),
                                     )
                             }),
                     ),
             )
         })
-        .when(tab.rec_bookmark.is_some() || tab.is_loading_recs, |col| {
-            col.child(
-                Button::new("btn-load-more-recs")
-                    .outline()
-                    .small()
-                    .loading(tab.is_loading_recs)
-                    .label(if tab.is_loading_recs {
-                        "Загрузка похожих пинов..."
-                    } else {
-                        "Ещё похожие пины"
-                    })
-                    .on_click(cx.listener(|state, _, _, cx| state.load_more_tab_recs(cx))),
-            )
-        })
+        .when(
+            tab.rec_bookmark.is_some()
+                || (!tab.recommendations.is_empty() && tab.is_loading_recs),
+            |col| {
+                col.child(
+                    Button::new("btn-load-more-recs")
+                        .outline()
+                        .small()
+                        .loading(tab.is_loading_recs)
+                        .label(if tab.is_loading_recs {
+                            "Загрузка похожих пинов..."
+                        } else {
+                            "Ещё похожие пины"
+                        })
+                        .on_click(cx.listener(|state, _, _, cx| state.load_more_tab_recs(cx))),
+                )
+            },
+        )
 }

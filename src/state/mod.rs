@@ -7,8 +7,10 @@ use crate::api::PinterestClient;
 use crate::cache::AppCache;
 use crate::models::{Board, FeedType, OpenPinTab};
 use crate::ui::add_pin_modal::AddPinForm;
+use crate::ui::boards_list::BoardsListDelegate;
 use crate::ui::feed_delegate::FeedItemEntry;
 use gpui_kit::component::input::InputState;
+use gpui_kit::component::list::{ListEvent, ListState};
 use gpui_kit::component::select::{SelectItem, SelectState};
 use gpui_kit::component::VirtualListScrollHandle;
 use gpui_kit::*;
@@ -59,7 +61,8 @@ pub struct PinterestApp {
     pub is_editing_auth: bool,
     pub boards: Vec<Board>,
     pub selected_board_id: Option<String>,
-    pub boards_scroll_handle: ScrollHandle,
+    pub boards_list: Entity<ListState<BoardsListDelegate>>,
+    _boards_list_subscription: Subscription,
 
     // Колонка 2: Лента пинов
     pub status_text: String,
@@ -96,6 +99,26 @@ impl PinterestApp {
         });
         let repin_board_select =
             cx.new(|cx| SelectState::new(Vec::new(), None, window, cx).searchable(true));
+        let boards_list = cx.new(|cx| {
+            ListState::new(BoardsListDelegate::new(Vec::new()), window, cx).searchable(true)
+        });
+        let boards_list_subscription = cx.subscribe(&boards_list, |_this, list, event, cx| {
+            let selected_ix = match event {
+                ListEvent::Select(ix) | ListEvent::Confirm(ix) => Some(*ix),
+                ListEvent::Cancel => None,
+            };
+            let Some(ix) = selected_ix else { return };
+            let Some(board_id) = list.read(cx).delegate().board_at(ix).map(|b| b.id.clone())
+            else {
+                return;
+            };
+            cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |app, cx| {
+                    app.select_board(board_id, cx);
+                });
+            })
+            .detach();
+        });
         let add_form = AddPinForm::new(window, cx);
         let col2_width: f32 = 400.0;
 
@@ -112,7 +135,8 @@ impl PinterestApp {
             is_editing_auth: !has_saved,
             boards: Vec::new(),
             selected_board_id: None,
-            boards_scroll_handle: ScrollHandle::new(),
+            boards_list,
+            _boards_list_subscription: boards_list_subscription,
             status_text: "Введите Username и Cookie".into(),
             feed_type: FeedType::BoardPins,
             feed_items: Vec::new(),

@@ -1,13 +1,41 @@
 use super::PinterestApp;
-use crate::models::{OpenPinTab, PinData};
+use crate::api::PinterestClient;
+use crate::models::{OpenPinTab, PinData, PinRecsSource};
 use crate::ui::recs_grid::{RECS_GRID_COLS, build_recs_grid_areas};
 use gpui_kit::component::grid_layout::GridLayoutState;
 use gpui_kit::{AppContext as _, Context, Point, Pixels};
 use std::path::PathBuf;
+use tokio::task::JoinSet;
 
 const BASE_IMAGE_WIDTH: f32 = 460.0;
 const VIEWPORT_WIDTH: f32 = 496.0;
 const VIEWPORT_HEIGHT: f32 = 540.0;
+const PIN_RECS_PAGE_SIZE: usize = 25;
+
+async fn download_pin_previews_concurrent(
+    client: &PinterestClient,
+    pins: Vec<PinData>,
+) -> Vec<(PinData, Option<PathBuf>)> {
+    let total = pins.len();
+    let mut results: Vec<Option<(PinData, Option<PathBuf>)>> = vec![None; total];
+    let mut join_set = JoinSet::new();
+
+    for (idx, pin) in pins.into_iter().enumerate() {
+        let client = client.clone();
+        join_set.spawn(async move {
+            let path = client.download_cached_image(&pin.preview_url).await.ok();
+            (idx, pin, path)
+        });
+    }
+
+    while let Some(joined) = join_set.join_next().await {
+        if let Ok((idx, pin, path)) = joined {
+            results[idx] = Some((pin, path));
+        }
+    }
+
+    results.into_iter().flatten().collect()
+}
 
 impl PinterestApp {
     pub fn open_pin_in_tab(
@@ -45,19 +73,25 @@ impl PinterestApp {
             recommendations: Vec::new(),
             recs_grid_state,
             rec_bookmark: None,
+            rec_source: PinRecsSource::RelatedPinFeed,
             is_loading_recs: true,
+            recs_error: None,
             repin_status: None,
         });
         self.active_tab_idx = Some(self.open_tabs.len() - 1);
         cx.notify();
 
         let Some(client) = self.client.clone() else {
+            if let Some(tab) = self.open_tabs.last_mut() {
+                tab.is_loading_orig = false;
+                tab.is_loading_recs = false;
+            }
             return;
         };
         let rt = self.rt.clone();
-        let pin_id = pin.id.clone();
-        let orig_url = pin.orig_url.clone();
-        let query = pin.display_title(true);
+        let pin_for_recs = pin.clone();
+        let pin_id = pin.id;
+        let orig_url = pin.orig_url;
 
         cx.spawn(async move |this, cx| {
             let client_orig = client.clone();
@@ -83,38 +117,45 @@ impl PinterestApp {
                 cx.notify();
             });
 
-            let pin_id_recs = pin_id.clone();
             let recs_res = rt
                 .spawn(async move {
-                    let (pins, bm) = client.search_pins(&query, None).await?;
-                    let mut items = Vec::new();
-                    for p in pins.into_iter().filter(|p| p.id != pin_id_recs).take(12) {
-                        let path = client.download_cached_image(&p.preview_url).await.ok();
-                        items.push((p, path));
-                    }
-                    Ok::<_, anyhow::Error>((items, bm))
+                    let (pins, bm, source) = client
+                        .pin_recommendations_initial(&pin_for_recs, PIN_RECS_PAGE_SIZE)
+                        .await?;
+                    let items = download_pin_previews_concurrent(&client, pins).await;
+                    Ok::<_, anyhow::Error>((items, bm, source))
                 })
                 .await;
 
             let _ = this.update(cx, |state, cx| {
                 if let Some(t) = state.open_tabs.iter_mut().find(|t| t.pin.id == pin_id) {
                     t.is_loading_recs = false;
-                    if let Ok(Ok((items, bm))) = recs_res {
-                        t.recommendations = items;
-                        t.rec_bookmark = bm;
-                        let areas = build_recs_grid_areas(&t.recommendations);
-                        t.recs_grid_state.update(cx, |grid, cx| {
-                            grid.set_areas(areas, cx);
-                        });
+                    match recs_res {
+                        Ok(Ok((items, bm, source))) => {
+                            t.recommendations = items;
+                            t.rec_bookmark = bm;
+                            t.rec_source = source;
+                            t.recs_error = None;
+                            let areas = build_recs_grid_areas(&t.recommendations);
+                            t.recs_grid_state.update(cx, |grid, cx| {
+                                grid.set_areas(areas, cx);
+                            });
+                        }
+                        Ok(Err(e)) => {
+                            t.recs_error = Some(e.to_string());
+                        }
+                        Err(e) => {
+                            t.recs_error = Some(format!("Сбой задачи: {}", e));
+                        }
                     }
                 }
                 cx.notify();
             });
         })
-            .detach();
+        .detach();
     }
 
-    pub fn load_more_tab_recs(&mut self, cx: &mut Context<Self>) {
+    pub fn refresh_active_tab_recs(&mut self, cx: &mut Context<Self>) {
         let Some(idx) = self.active_tab_idx else {
             return;
         };
@@ -129,21 +170,86 @@ impl PinterestApp {
         };
 
         tab.is_loading_recs = true;
+        tab.recs_error = None;
+        tab.recommendations.clear();
+        tab.rec_bookmark = None;
+        tab.recs_grid_state.update(cx, |grid, cx| {
+            grid.set_areas(Vec::new(), cx);
+        });
+        let pin = tab.pin.clone();
+        let pin_id = pin.id.clone();
+        let rt = self.rt.clone();
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let recs_res = rt
+                .spawn(async move {
+                    let (pins, bm, source) = client
+                        .pin_recommendations_initial(&pin, PIN_RECS_PAGE_SIZE)
+                        .await?;
+                    let items = download_pin_previews_concurrent(&client, pins).await;
+                    Ok::<_, anyhow::Error>((items, bm, source))
+                })
+                .await;
+
+            let _ = this.update(cx, |state, cx| {
+                if let Some(t) = state.open_tabs.iter_mut().find(|t| t.pin.id == pin_id) {
+                    t.is_loading_recs = false;
+                    match recs_res {
+                        Ok(Ok((items, bm, source))) => {
+                            t.recommendations = items;
+                            t.rec_bookmark = bm;
+                            t.rec_source = source;
+                            t.recs_error = None;
+                            let areas = build_recs_grid_areas(&t.recommendations);
+                            t.recs_grid_state.update(cx, |grid, cx| {
+                                grid.set_areas(areas, cx);
+                            });
+                        }
+                        Ok(Err(e)) => {
+                            t.recs_error = Some(e.to_string());
+                        }
+                        Err(e) => {
+                            t.recs_error = Some(format!("Сбой задачи: {}", e));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn load_more_tab_recs(&mut self, cx: &mut Context<Self>) {
+        let Some(idx) = self.active_tab_idx else {
+            return;
+        };
+        let Some(tab) = self.open_tabs.get_mut(idx) else {
+            return;
+        };
+        if tab.is_loading_recs || tab.rec_bookmark.is_none() {
+            return;
+        }
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+
+        tab.is_loading_recs = true;
+        tab.recs_error = None;
         let pin_id = tab.pin.id.clone();
-        let query = tab.pin.board.clone();
+        let source = tab.rec_source.clone();
         let bm = tab.rec_bookmark.clone();
         let rt = self.rt.clone();
         cx.notify();
 
         cx.spawn(async move |this, cx| {
+            let pin_id_req = pin_id.clone();
             let res = rt
                 .spawn(async move {
-                    let (pins, next_bm) = client.search_pins(&query, bm).await?;
-                    let mut items = Vec::new();
-                    for p in pins.into_iter().take(12) {
-                        let path = client.download_cached_image(&p.preview_url).await.ok();
-                        items.push((p, path));
-                    }
+                    let (pins, next_bm) = client
+                        .pin_recommendations_page(&pin_id_req, &source, PIN_RECS_PAGE_SIZE, bm)
+                        .await?;
+                    let items = download_pin_previews_concurrent(&client, pins).await;
                     Ok::<_, anyhow::Error>((items, next_bm))
                 })
                 .await;
@@ -151,28 +257,36 @@ impl PinterestApp {
             let _ = this.update(cx, |state, cx| {
                 if let Some(t) = state.open_tabs.iter_mut().find(|t| t.pin.id == pin_id) {
                     t.is_loading_recs = false;
-                    if let Ok(Ok((items, next_bm))) = res {
-                        for (p, path) in items {
-                            if p.id != pin_id
-                                && !t
-                                    .recommendations
-                                    .iter()
-                                    .any(|(existing, _)| existing.id == p.id)
-                            {
-                                t.recommendations.push((p, path));
+                    match res {
+                        Ok(Ok((items, next_bm))) => {
+                            for (p, path) in items {
+                                if p.id != pin_id
+                                    && !t
+                                        .recommendations
+                                        .iter()
+                                        .any(|(existing, _)| existing.id == p.id)
+                                {
+                                    t.recommendations.push((p, path));
+                                }
                             }
+                            t.rec_bookmark = next_bm;
+                            let areas = build_recs_grid_areas(&t.recommendations);
+                            t.recs_grid_state.update(cx, |grid, cx| {
+                                grid.set_areas(areas, cx);
+                            });
                         }
-                        t.rec_bookmark = next_bm;
-                        let areas = build_recs_grid_areas(&t.recommendations);
-                        t.recs_grid_state.update(cx, |grid, cx| {
-                            grid.set_areas(areas, cx);
-                        });
+                        Ok(Err(e)) => {
+                            t.recs_error = Some(e.to_string());
+                        }
+                        Err(e) => {
+                            t.recs_error = Some(format!("Сбой задачи: {}", e));
+                        }
                     }
                 }
                 cx.notify();
             });
         })
-            .detach();
+        .detach();
     }
 
     pub fn adjust_active_tab_zoom(

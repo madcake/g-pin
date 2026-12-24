@@ -1,6 +1,7 @@
 use crate::state::PinterestApp;
 use gpui_kit::component::button::*;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::list::List;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -9,7 +10,6 @@ pub fn render_sidebar(app: &PinterestApp, cx: &mut Context<PinterestApp>) -> imp
     let username = app.username_input.read(cx).value().trim().to_string();
     let is_logged_in = app.client.is_some() && !app.boards.is_empty();
     let show_auth_form = app.is_editing_auth || !is_logged_in;
-    let selected_id = app.selected_board_id.clone();
 
     div()
         .v_flex()
@@ -112,62 +112,14 @@ pub fn render_sidebar(app: &PinterestApp, cx: &mut Context<PinterestApp>) -> imp
                 .text_color(cx.theme().muted_foreground)
                 .child("МОИ ДОСКИ"),
         )
-        // --- Прокручиваемый список досок ---
+        // --- Список досок на базе gpui-kit List ---
         .child(
-            div()
-                .id("boards-vertical-list")
-                .v_flex()
-                .flex_1()
-                .overflow_y_scroll()
-                .track_scroll(&app.boards_scroll_handle)
-                .px_2()
-                .pb_2()
-                .gap_1()
-                .children(app.boards.iter().map(|board| {
-                    let is_active = selected_id.as_deref() == Some(board.id.as_str());
-                    let b_id = board.id.clone();
-
-                    div()
-                        .h_flex()
-                        .items_center()
-                        .justify_between()
-                        .px_2()
-                        .py_1p5()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(if is_active {
-                            cx.theme().primary
-                        } else {
-                            transparent_black()
-                        })
-                        .text_color(if is_active {
-                            cx.theme().primary_foreground
-                        } else {
-                            cx.theme().foreground
-                        })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |state, _, _, cx| {
-                                state.select_board(b_id.clone(), cx);
-                            }),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(if is_active {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::NORMAL
-                                })
-                                .overflow_hidden()
-                                .child(board.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .opacity(0.75)
-                                .child(board.pin_count.to_string()),
-                        )
-                })),
+            div().flex_1().w_full().min_h_0().child(
+                List::new(&app.boards_list)
+                    .small()
+                    .search_placeholder("Поиск досок...")
+                    .px_1()
+                    .pb_2(),
+            ),
         )
 }

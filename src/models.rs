@@ -57,6 +57,13 @@ impl FeedType {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PinRecsSource {
+    RelatedPinFeed,
+    RelatedModules,
+    SearchFallback(String),
+}
+
 #[derive(Clone, Debug)]
 pub struct OpenPinTab {
     pub pin: PinData,
@@ -71,7 +78,9 @@ pub struct OpenPinTab {
     pub recommendations: Vec<(PinData, Option<PathBuf>)>,
     pub recs_grid_state: Entity<GridLayoutState>,
     pub rec_bookmark: Option<String>,
+    pub rec_source: PinRecsSource,
     pub is_loading_recs: bool,
+    pub recs_error: Option<String>,
     pub repin_status: Option<String>,
 }
 

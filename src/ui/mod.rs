@@ -1,5 +1,6 @@
 pub mod add_pin_modal;
 pub mod app_view;
+pub mod boards_list;
 pub mod details_view;
 pub mod feed;
 pub mod pin_actions;
