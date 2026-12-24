@@ -1,6 +1,8 @@
 use super::PinterestApp;
 use crate::models::{OpenPinTab, PinData};
-use gpui_kit::{Context, Point, Pixels};
+use crate::ui::recs_grid::{RECS_GRID_COLS, build_recs_grid_areas};
+use gpui_kit::component::grid_layout::GridLayoutState;
+use gpui_kit::{AppContext as _, Context, Point, Pixels};
 use std::path::PathBuf;
 
 const BASE_IMAGE_WIDTH: f32 = 460.0;
@@ -23,6 +25,12 @@ impl PinterestApp {
         let initial_size = preview_path
             .as_ref()
             .and_then(|p| image::image_dimensions(p).ok());
+        let recs_grid_state = cx.new(|cx| {
+            GridLayoutState::new(cx)
+                .cols(RECS_GRID_COLS)
+                .draggable(false)
+                .resizable(false)
+        });
 
         self.open_tabs.push(OpenPinTab {
             pin: pin.clone(),
@@ -35,6 +43,7 @@ impl PinterestApp {
             pan_y: 0.0,
             drag_anchor: None,
             recommendations: Vec::new(),
+            recs_grid_state,
             rec_bookmark: None,
             is_loading_recs: true,
             repin_status: None,
@@ -93,6 +102,10 @@ impl PinterestApp {
                     if let Ok(Ok((items, bm))) = recs_res {
                         t.recommendations = items;
                         t.rec_bookmark = bm;
+                        let areas = build_recs_grid_areas(&t.recommendations);
+                        t.recs_grid_state.update(cx, |grid, cx| {
+                            grid.set_areas(areas, cx);
+                        });
                     }
                 }
                 cx.notify();
@@ -139,8 +152,21 @@ impl PinterestApp {
                 if let Some(t) = state.open_tabs.iter_mut().find(|t| t.pin.id == pin_id) {
                     t.is_loading_recs = false;
                     if let Ok(Ok((items, next_bm))) = res {
-                        t.recommendations.extend(items);
+                        for (p, path) in items {
+                            if p.id != pin_id
+                                && !t
+                                    .recommendations
+                                    .iter()
+                                    .any(|(existing, _)| existing.id == p.id)
+                            {
+                                t.recommendations.push((p, path));
+                            }
+                        }
                         t.rec_bookmark = next_bm;
+                        let areas = build_recs_grid_areas(&t.recommendations);
+                        t.recs_grid_state.update(cx, |grid, cx| {
+                            grid.set_areas(areas, cx);
+                        });
                     }
                 }
                 cx.notify();

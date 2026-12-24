@@ -91,7 +91,7 @@ pub fn render_zoom_viewer(tab: &OpenPinTab, cx: &mut Context<PinterestApp>) -> i
                         MouseButton::Left,
                         cx.listener(|state, _, _, cx| state.end_image_pan(cx)),
                     )
-                    .on_scroll_wheel(cx.listener(|state, event: &ScrollWheelEvent, _, cx| {
+                    .on_scroll(cx.listener(|state, event: &ScrollEvent, _, cx| {
                         if event.modifiers.platform || event.modifiers.control {
                             cx.stop_propagation();
                             let delta_y = match event.delta {

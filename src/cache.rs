@@ -101,3 +101,9 @@ impl AppCache {
         self.images_dir.join(format!("{}.{}", hash, ext))
     }
 }
+
+impl Default for AppCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
