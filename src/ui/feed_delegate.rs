@@ -172,8 +172,11 @@ pub fn render_feed_virtual_list(
                                             MouseButton::Left,
                                             cx.listener(move |state, event: &MouseDownEvent, _, cx| {
                                                 state.selected_feed_idx = Some(idx);
-                                                let is_board_pin =
-                                                    state.feed_type == FeedType::BoardPins;
+                                                let is_board_pin = state.is_selected_board_owned()
+                                                    && matches!(
+                                                        state.feed_type,
+                                                        FeedType::BoardPins | FeedType::SectionPins
+                                                    );
                                                 let mode =
                                                     tab_open_mode_for_click_count(event.click_count);
                                                 state.open_pin_with_mode(

@@ -5,7 +5,10 @@ pub mod tabs;
 
 use crate::api::PinterestClient;
 use crate::cache::AppCache;
-use crate::models::{Board, FeedType, OpenPinTab, SavedAppState};
+use crate::models::{
+    Board, BoardSection, BoardSelectionTarget, BoardsSidebarTab, FeedType, FollowedUser,
+    OpenPinTab, SavedAppState,
+};
 use crate::ui::add_pin_modal::AddPinForm;
 use crate::ui::boards_list::BoardsListDelegate;
 use crate::ui::dock_panels::{
@@ -81,7 +84,14 @@ pub struct PinterestApp {
     pub cookie_input: Entity<InputState>,
     pub is_editing_auth: bool,
     pub boards: Vec<Board>,
+    pub boards_sidebar_tab: BoardsSidebarTab,
+    pub followed_users: Vec<FollowedUser>,
+    pub followed_boards: Vec<Board>,
+    pub is_loading_following: bool,
+    pub following_loaded: bool,
+    pub following_error: Option<String>,
     pub selected_board_id: Option<String>,
+    pub selected_target: Option<BoardSelectionTarget>,
     pub boards_list: Entity<ListState<BoardsListDelegate>>,
     _boards_list_subscription: Subscription,
 
@@ -186,13 +196,12 @@ impl PinterestApp {
                 ListEvent::Cancel => None,
             };
             let Some(ix) = selected_ix else { return };
-            let Some(board_id) = list.read(cx).delegate().board_at(ix).map(|b| b.id.clone())
-            else {
+            let Some(entry) = list.read(cx).delegate().entry_at(ix).cloned() else {
                 return;
             };
             cx.spawn(async move |this, cx| {
                 let _ = this.update(cx, |app, cx| {
-                    app.select_board(board_id, cx);
+                    app.activate_boards_list_entry(entry, cx);
                 });
             })
             .detach();
@@ -234,7 +243,14 @@ impl PinterestApp {
             cookie_input: cookie_input.clone(),
             is_editing_auth: !has_saved,
             boards: Vec::new(),
+            boards_sidebar_tab: BoardsSidebarTab::MyBoards,
+            followed_users: Vec::new(),
+            followed_boards: Vec::new(),
+            is_loading_following: false,
+            following_loaded: false,
+            following_error: None,
             selected_board_id: persisted.selected_board_id,
+            selected_target: None,
             boards_list,
             _boards_list_subscription: boards_list_subscription,
             status_text: "Введите Username и Cookie".into(),
@@ -303,8 +319,30 @@ impl PinterestApp {
     }
 
     pub fn selected_board(&self) -> Option<Board> {
+        if let Some(target) = &self.selected_target {
+            return Some(target.board().clone());
+        }
         let id = self.selected_board_id.as_ref()?;
-        self.boards.iter().find(|b| &b.id == id).cloned()
+        self.boards
+            .iter()
+            .chain(self.followed_boards.iter())
+            .find(|b| &b.id == id)
+            .cloned()
+    }
+
+    pub fn selected_own_board(&self) -> Option<Board> {
+        let board = self.selected_board()?;
+        self.boards.iter().any(|b| b.id == board.id).then_some(board)
+    }
+
+    pub fn selected_section(&self) -> Option<BoardSection> {
+        self.selected_target
+            .as_ref()
+            .and_then(|t| t.section().cloned())
+    }
+
+    pub fn is_selected_board_owned(&self) -> bool {
+        self.selected_own_board().is_some()
     }
 
     pub fn selected_repin_board(&self, cx: &App) -> Option<Board> {

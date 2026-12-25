@@ -1,6 +1,8 @@
 use gpui_kit::component::select::SelectItem;
 use gpui_kit::component::IndexPath;
-use grab_pinterest::models::{Board, FeedType, PinData, PinRecsSource};
+use grab_pinterest::models::{
+    Board, BoardSection, BoardSelectionTarget, FeedType, PinData, PinRecsSource,
+};
 use grab_pinterest::state::auth::{build_board_select_items, validate_login_credentials};
 use grab_pinterest::state::feed::{next_feed_index, normalize_search_query, search_cache_board_key};
 use grab_pinterest::state::mutations::{
@@ -42,6 +44,8 @@ fn board_select_item_exposes_label_and_board_id() {
             id: "board_99".into(),
             name: "Typography".into(),
             pin_count: 64,
+            section_count: 0,
+            owner_username: Some("alice".into()),
         },
         label: "Typography (64)".into(),
     };
@@ -115,11 +119,15 @@ fn boards_list_delegate_handles_unicode_search_and_missing_ids() {
             id: "1".into(),
             name: "Интерьеры Сканди".into(),
             pin_count: 15,
+            section_count: 0,
+            owner_username: None,
         },
         Board {
             id: "2".into(),
             name: "Графика и Плакаты".into(),
             pin_count: 30,
+            section_count: 0,
+            owner_username: None,
         },
     ];
     let mut delegate = BoardsListDelegate::new(boards.clone());
@@ -150,6 +158,8 @@ fn auth_and_new_pin_validation_and_ui_labels_work() {
         id: "b10".into(),
         name: "Posters".into(),
         pin_count: 17,
+        section_count: 1,
+        owner_username: Some("alice".into()),
     }];
     let select_items = build_board_select_items(&boards);
     assert_eq!(select_items.len(), 1);
@@ -163,6 +173,7 @@ fn auth_and_new_pin_validation_and_ui_labels_work() {
     );
 
     assert_eq!(feed_mode_label(FeedType::BoardPins), "Пины доски");
+    assert_eq!(feed_mode_label(FeedType::SectionPins), "Поддоска");
     assert_eq!(feed_mode_label(FeedType::Recommendations), "Рекомендации");
     assert_eq!(feed_mode_label(FeedType::Search), "Поиск пинов");
     assert_eq!(
@@ -170,10 +181,32 @@ fn auth_and_new_pin_validation_and_ui_labels_work() {
         FeedType::Recommendations
     );
     assert_eq!(
+        toggle_feed_type(FeedType::SectionPins),
+        FeedType::BoardPins
+    );
+    assert_eq!(
         toggle_feed_type(FeedType::Recommendations),
         FeedType::BoardPins
     );
     assert_eq!(toggle_feed_type(FeedType::Search), FeedType::BoardPins);
+
+    let section_target = BoardSelectionTarget::Section {
+        board: boards[0].clone(),
+        section: BoardSection {
+            id: "sec1".into(),
+            board_id: "b10".into(),
+            title: "Swiss Grid".into(),
+            pin_count: 5,
+        },
+    };
+    assert_eq!(
+        feed_header_title(
+            FeedType::SectionPins,
+            None,
+            Some(&section_target.display_name()),
+        ),
+        "Posters / Swiss Grid"
+    );
 
     assert_eq!(
         feed_header_title(FeedType::Search, Some("  scandi chair "), Some("Posters")),
@@ -222,6 +255,8 @@ fn repin_validation_and_feedback_formatting_work() {
         id: "b42".into(),
         name: "Architecture".into(),
         pin_count: 11,
+        section_count: 0,
+        owner_username: None,
     };
 
     assert!(validate_repin_target(false, Some(board.clone()), "p1").is_err());
@@ -284,6 +319,8 @@ fn delete_pin_validation_and_feedback_formatting_work() {
         id: "b42".into(),
         name: "Architecture".into(),
         pin_count: 11,
+        section_count: 0,
+        owner_username: None,
     };
 
     assert!(validate_delete_pin_target(false, true, Some(board.clone()), "p1").is_err());

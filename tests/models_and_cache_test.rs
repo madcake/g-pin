@@ -1,5 +1,7 @@
 use grab_pinterest::cache::{AppCache, CacheBucket, CacheLimits};
-use grab_pinterest::models::{FeedType, PinData, SavedAppState};
+use grab_pinterest::models::{
+    Board, BoardSection, BoardSelectionTarget, BoardsSidebarTab, FeedType, PinData, SavedAppState,
+};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -62,14 +64,49 @@ fn pin_display_title_follows_priority_and_include_description_flag() {
 #[test]
 fn feed_type_and_saved_app_state_serde_work_cleanly() {
     assert_eq!(FeedType::BoardPins.as_str(), "pins");
+    assert_eq!(FeedType::SectionPins.as_str(), "section_pins");
     assert_eq!(FeedType::Recommendations.as_str(), "recs");
+    assert_eq!(FeedType::Search.as_str(), "search");
 
     let encoded = serde_json::to_string(&FeedType::Recommendations).unwrap();
     let decoded: FeedType = serde_json::from_str(&encoded).unwrap();
     assert_eq!(decoded, FeedType::Recommendations);
 
+    let encoded_sec = serde_json::to_string(&FeedType::SectionPins).unwrap();
+    let decoded_sec: FeedType = serde_json::from_str(&encoded_sec).unwrap();
+    assert_eq!(decoded_sec, FeedType::SectionPins);
+
     let partial: SavedAppState = serde_json::from_str("{}").unwrap();
     assert_eq!(partial, SavedAppState::default());
+
+    let board = Board {
+        id: "b1".into(),
+        name: "Interiors".into(),
+        pin_count: 10,
+        section_count: 2,
+        owner_username: Some("alice".into()),
+    };
+    let section = BoardSection {
+        id: "sec1".into(),
+        board_id: "b1".into(),
+        title: "Kitchen".into(),
+        pin_count: 4,
+    };
+    let board_target = BoardSelectionTarget::Board(board.clone());
+    assert_eq!(board_target.board().id, "b1");
+    assert_eq!(board_target.section(), None);
+    assert_eq!(board_target.cache_key(), "b1");
+    assert_eq!(board_target.display_name(), "Interiors");
+
+    let section_target = BoardSelectionTarget::Section {
+        board,
+        section,
+    };
+    assert_eq!(section_target.board().id, "b1");
+    assert_eq!(section_target.section().map(|s| s.id.as_str()), Some("sec1"));
+    assert_eq!(section_target.cache_key(), "section_sec1");
+    assert_eq!(section_target.display_name(), "Interiors / Kitchen");
+    assert_ne!(BoardsSidebarTab::MyBoards, BoardsSidebarTab::Following);
 }
 
 #[test]

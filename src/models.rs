@@ -3,11 +3,77 @@ use gpui_kit::Entity;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Board {
     pub id: String,
     pub name: String,
     pub pin_count: usize,
+    #[serde(default)]
+    pub section_count: usize,
+    #[serde(default)]
+    pub owner_username: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardSection {
+    pub id: String,
+    pub board_id: String,
+    pub title: String,
+    pub pin_count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FollowedUser {
+    pub id: String,
+    pub username: String,
+    pub full_name: String,
+    pub pin_count: usize,
+    pub board_count: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BoardsSidebarTab {
+    MyBoards,
+    Following,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BoardSelectionTarget {
+    Board(Board),
+    Section {
+        board: Board,
+        section: BoardSection,
+    },
+}
+
+impl BoardSelectionTarget {
+    pub fn board(&self) -> &Board {
+        match self {
+            Self::Board(board) => board,
+            Self::Section { board, .. } => board,
+        }
+    }
+
+    pub fn section(&self) -> Option<&BoardSection> {
+        match self {
+            Self::Board(_) => None,
+            Self::Section { section, .. } => Some(section),
+        }
+    }
+
+    pub fn cache_key(&self) -> String {
+        match self {
+            Self::Board(board) => board.id.clone(),
+            Self::Section { section, .. } => format!("section_{}", section.id),
+        }
+    }
+
+    pub fn display_name(&self) -> String {
+        match self {
+            Self::Board(board) => board.name.clone(),
+            Self::Section { board, section } => format!("{} / {}", board.name, section.title),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +111,7 @@ impl PinData {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FeedType {
     BoardPins,
+    SectionPins,
     Recommendations,
     Search,
 }
@@ -53,6 +120,7 @@ impl FeedType {
     pub fn as_str(&self) -> &'static str {
         match self {
             FeedType::BoardPins => "pins",
+            FeedType::SectionPins => "section_pins",
             FeedType::Recommendations => "recs",
             FeedType::Search => "search",
         }

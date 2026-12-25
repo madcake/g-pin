@@ -1,5 +1,6 @@
 use grab_pinterest::api::boards::{
-    parse_board_feed_response, parse_boards_response, parse_search_pins_response,
+    parse_board_feed_response, parse_board_following_response, parse_board_sections_response,
+    parse_boards_response, parse_search_pins_response, parse_user_following_response,
 };
 use grab_pinterest::api::mutations::{
     parse_mutation_response, CREATE_PIN_ENDPOINT, DELETE_PIN_ENDPOINT, REPIN_ENDPOINT,
@@ -74,7 +75,7 @@ fn boards_feed_recommendations_and_search_execute_full_request_pipeline() {
         let called_paths = Arc::new(Mutex::new(Vec::<String>::new()));
 
         let boards = client
-            .fetch_boards_with("https://mock.pinterest.local", {
+            .fetch_boards_with("https://mock.pinterest.local", "alice", {
                 let paths = Arc::clone(&called_paths);
                 move |req| async move {
                     assert_eq!(req.method(), reqwest::Method::GET);
@@ -92,7 +93,13 @@ fn boards_feed_recommendations_and_search_execute_full_request_pipeline() {
                         json!({
                             "resource_response": {
                                 "data": [
-                                    { "id": "b1", "name": "Design", "pin_count": 12 },
+                                    {
+                                        "id": "b1",
+                                        "name": "Design",
+                                        "pin_count": 12,
+                                        "section_count": 3,
+                                        "owner": { "username": "alice" }
+                                    },
                                     { "id": "b2" }
                                 ]
                             }
@@ -109,17 +116,21 @@ fn boards_feed_recommendations_and_search_execute_full_request_pipeline() {
             (
                 boards[0].id.as_str(),
                 boards[0].name.as_str(),
-                boards[0].pin_count
+                boards[0].pin_count,
+                boards[0].section_count,
+                boards[0].owner_username.as_deref()
             ),
-            ("b1", "Design", 12)
+            ("b1", "Design", 12, 3, Some("alice"))
         );
         assert_eq!(
             (
                 boards[1].id.as_str(),
                 boards[1].name.as_str(),
-                boards[1].pin_count
+                boards[1].pin_count,
+                boards[1].section_count,
+                boards[1].owner_username.as_deref()
             ),
-            ("b2", "Без названия", 0)
+            ("b2", "Без названия", 0, 0, Some("alice"))
         );
 
         let (feed_pins, feed_bm) = client
@@ -218,13 +229,280 @@ fn boards_feed_recommendations_and_search_execute_full_request_pipeline() {
         assert_eq!(search_bm, None);
     });
 
-    assert!(parse_boards_response(StatusCode::UNAUTHORIZED, "{}").is_err());
-    assert!(parse_boards_response(StatusCode::OK, "<html>not json</html>").is_err());
-    assert!(parse_boards_response(StatusCode::OK, r#"{"resource_response":{}}"#).is_err());
+    assert!(parse_boards_response(StatusCode::UNAUTHORIZED, "{}", None).is_err());
+    assert!(parse_boards_response(StatusCode::OK, "<html>not json</html>", None).is_err());
+    assert!(parse_boards_response(StatusCode::OK, r#"{"resource_response":{}}"#, None).is_err());
     assert!(parse_board_feed_response(StatusCode::BAD_GATEWAY, "{}", "B").is_err());
     assert!(parse_board_feed_response(StatusCode::OK, "bad json", "B").is_err());
     assert!(parse_search_pins_response(StatusCode::TOO_MANY_REQUESTS, "{}").is_err());
     assert!(parse_search_pins_response(StatusCode::OK, "bad json").is_err());
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn following_user_boards_and_board_sections_execute_full_pipeline() {
+    let (cache, root) = temp_cache("following_and_sections");
+    let client = PinterestClient::new(
+        "alice".into(),
+        "csrftoken=csrf123; _pinterest_sess=abc".into(),
+        cache,
+    )
+    .unwrap();
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        let user_pages = Arc::new(Mutex::new(0usize));
+        let (users, followed_boards) = client
+            .fetch_following_with("https://mock.pinterest.local", "alice", {
+                let pages = Arc::clone(&user_pages);
+                move |req| {
+                    let pages = Arc::clone(&pages);
+                    async move {
+                        match req.url().path() {
+                            "/resource/UserFollowingResource/get/" => {
+                                let mut guard = pages.lock().unwrap();
+                                *guard += 1;
+                                if *guard == 1 {
+                                    Ok((
+                                        StatusCode::OK,
+                                        json!({
+                                            "resource_response": {
+                                                "bookmark": "uf_page_2",
+                                                "data": [
+                                                    {
+                                                        "type": "user",
+                                                        "id": "u1",
+                                                        "username": "studio_a",
+                                                        "full_name": "Studio A",
+                                                        "pin_count": 300,
+                                                        "board_count": 5
+                                                    },
+                                                    {
+                                                        "type": "board",
+                                                        "id": "fb_dup",
+                                                        "name": "Duplicate Board",
+                                                        "pin_count": 10,
+                                                        "section_count": 1,
+                                                        "owner": { "username": "creator_b" }
+                                                    }
+                                                ]
+                                            }
+                                        })
+                                        .to_string(),
+                                    ))
+                                } else {
+                                    Ok((
+                                        StatusCode::OK,
+                                        json!({
+                                            "resource_response": {
+                                                "bookmark": "-end-",
+                                                "data": [
+                                                    {
+                                                        "type": "user",
+                                                        "id": "u2",
+                                                        "username": "studio_b",
+                                                        "full_name": ""
+                                                    }
+                                                ]
+                                            }
+                                        })
+                                        .to_string(),
+                                    ))
+                                }
+                            }
+                            "/resource/BoardFollowingResource/get/" => Ok((
+                                StatusCode::OK,
+                                json!({
+                                    "resource_response": {
+                                        "bookmark": "-end-",
+                                        "data": [
+                                            {
+                                                "id": "fb_dup",
+                                                "name": "Duplicate Board",
+                                                "pin_count": 10,
+                                                "section_count": 1,
+                                                "owner": { "username": "creator_b" }
+                                            },
+                                            {
+                                                "id": "fb_2",
+                                                "name": "Poster Archive",
+                                                "pin_count": 42,
+                                                "section_count": 2,
+                                                "owner": { "username": "archivist" }
+                                            }
+                                        ]
+                                    }
+                                })
+                                .to_string(),
+                            )),
+                            _ => Ok((StatusCode::NOT_FOUND, "missing".into())),
+                        }
+                    }
+                }
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(users.len(), 2);
+        assert_eq!(users[0].username, "studio_a");
+        assert_eq!(users[0].full_name, "Studio A");
+        assert_eq!(users[0].board_count, 5);
+        assert_eq!(users[1].username, "studio_b");
+        assert_eq!(users[1].full_name, "studio_b");
+
+        assert_eq!(followed_boards.len(), 2);
+        assert_eq!(followed_boards[0].id, "fb_dup");
+        assert_eq!(followed_boards[1].id, "fb_2");
+        assert_eq!(followed_boards[1].section_count, 2);
+        assert_eq!(
+            followed_boards[1].owner_username.as_deref(),
+            Some("archivist")
+        );
+
+        // Загрузка досок выбранного автора
+        let author_boards = client
+            .fetch_boards_with("https://mock.pinterest.local", "studio_a", |req| async move {
+                assert_eq!(req.url().path(), "/resource/BoardsResource/get/");
+                let source_url = req
+                    .url()
+                    .query_pairs()
+                    .find(|(k, _)| k == "source_url")
+                    .unwrap()
+                    .1;
+                assert_eq!(source_url, "/studio_a/");
+                Ok((
+                    StatusCode::OK,
+                    json!({
+                        "resource_response": {
+                            "data": [{ "id": "ab1", "name": "Light", "pin_count": 9, "section_count": 1 }]
+                        }
+                    })
+                    .to_string(),
+                ))
+            })
+            .await
+            .unwrap();
+        assert_eq!(author_boards.len(), 1);
+        assert_eq!(author_boards[0].owner_username.as_deref(), Some("studio_a"));
+        assert_eq!(author_boards[0].section_count, 1);
+
+        // Загрузка поддосок доски и пинов поддоски
+        let sections = client
+            .fetch_board_sections_with(
+                "https://mock.pinterest.local",
+                "ab1",
+                |req| async move {
+                    assert_eq!(req.url().path(), "/resource/BoardSectionsResource/get/");
+                    let data = req
+                        .url()
+                        .query_pairs()
+                        .find(|(k, _)| k == "data")
+                        .unwrap()
+                        .1;
+                    assert!(data.contains("ab1"));
+                    Ok((
+                        StatusCode::OK,
+                        json!({
+                            "resource_response": {
+                                "bookmark": "-end-",
+                                "data": [
+                                    { "id": "sec1", "title": "Desk Lamps", "pin_count": 4 },
+                                    { "id": "sec2", "name": "Floor Lamps", "pin_count": 5 }
+                                ]
+                            }
+                        })
+                        .to_string(),
+                    ))
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].title, "Desk Lamps");
+        assert_eq!(sections[0].board_id, "ab1");
+        assert_eq!(sections[1].title, "Floor Lamps");
+
+        let (sec_pins, sec_bm) = client
+            .fetch_board_section_pins_with(
+                "https://mock.pinterest.local",
+                "sec1",
+                "Desk Lamps",
+                None,
+                |req| async move {
+                    assert_eq!(req.url().path(), "/resource/BoardSectionPinsResource/get/");
+                    Ok((
+                        StatusCode::OK,
+                        json!({
+                            "resource_response": {
+                                "bookmark": "sec_bm_2",
+                                "data": [pin_json("sp1", "Brass Lamp")]
+                            }
+                        })
+                        .to_string(),
+                    ))
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(sec_pins.len(), 1);
+        assert_eq!(sec_pins[0].id, "sp1");
+        assert_eq!(sec_bm.as_deref(), Some("sec_bm_2"));
+
+        let (sec_end_pins, sec_end_bm) = client
+            .fetch_board_section_pins_with(
+                "https://mock.pinterest.local",
+                "sec1",
+                "Desk Lamps",
+                Some("-end-".into()),
+                |_req| async move { panic!("executor must not run for -end- bookmark") },
+            )
+            .await
+            .unwrap();
+        assert!(sec_end_pins.is_empty());
+        assert_eq!(sec_end_bm, None);
+
+        // Если один из endpoints подписок падает, второй всё ещё отдаёт данные
+        let (partial_users, partial_boards) = client
+            .fetch_following_with("https://mock.pinterest.local", "alice", |req| async move {
+                match req.url().path() {
+                    "/resource/UserFollowingResource/get/" => {
+                        Ok((StatusCode::BAD_GATEWAY, "{}".into()))
+                    }
+                    _ => Ok((
+                        StatusCode::OK,
+                        json!({
+                            "resource_response": {
+                                "bookmark": "-end-",
+                                "data": [{ "id": "fb_only", "name": "Only Board", "pin_count": 3 }]
+                            }
+                        })
+                        .to_string(),
+                    )),
+                }
+            })
+            .await
+            .unwrap();
+        assert!(partial_users.is_empty());
+        assert_eq!(partial_boards.len(), 1);
+
+        // Если оба endpoints подписок падают — возвращается ошибка
+        let both_err = client
+            .fetch_following_with("https://mock.pinterest.local", "alice", |_req| async move {
+                Ok((StatusCode::UNAUTHORIZED, "{}".into()))
+            })
+            .await
+            .unwrap_err();
+        assert!(both_err.to_string().contains("401"));
+    });
+
+    assert!(parse_user_following_response(StatusCode::UNAUTHORIZED, "{}").is_err());
+    assert!(parse_board_following_response(StatusCode::INTERNAL_SERVER_ERROR, "{}").is_err());
+    assert!(parse_board_sections_response(StatusCode::OK, "bad json", "ab1").is_err());
 
     let _ = std::fs::remove_dir_all(root);
 }

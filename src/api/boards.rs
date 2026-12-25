@@ -1,8 +1,9 @@
 use super::parser::{dedupe_related_pins, parse_pin_list, parse_related_pins_data};
 use super::PinterestClient;
-use crate::models::{Board, PinData, PinRecsSource};
+use crate::models::{Board, BoardSection, FollowedUser, PinData, PinRecsSource};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 
 fn endpoint_with_base(base_url: &str, resource: &str, action: &str) -> String {
     format!(
@@ -50,24 +51,34 @@ impl PinterestClient {
     }
 
     pub async fn fetch_boards(&self) -> Result<Vec<Board>> {
-        self.fetch_boards_with("https://www.pinterest.com", |req| {
+        self.fetch_user_boards(&self.username).await
+    }
+
+    pub async fn fetch_user_boards(&self, username: &str) -> Result<Vec<Board>> {
+        self.fetch_boards_with("https://www.pinterest.com", username, |req| {
             let client = self.clone();
             async move { client.execute_text_request(req).await }
         })
         .await
     }
 
-    pub async fn fetch_boards_with<F, Fut>(&self, base_url: &str, executor: F) -> Result<Vec<Board>>
+    pub async fn fetch_boards_with<F, Fut>(
+        &self,
+        base_url: &str,
+        username: &str,
+        executor: F,
+    ) -> Result<Vec<Board>>
     where
         F: FnOnce(reqwest::Request) -> Fut,
         Fut: std::future::Future<Output = Result<(reqwest::StatusCode, String)>>,
     {
+        let target_user = username.trim();
         let options = json!({
-            "username": self.username,
+            "username": target_user,
             "page_size": 100,
-            "field_set_key": "detailed"
+            "field_set_key": "profile_grid_item"
         });
-        let source_url = format!("/{}/", self.username);
+        let source_url = format!("/{}/", target_user);
         let request = self.build_resource_get_request(
             base_url,
             "BoardsResource",
@@ -78,7 +89,320 @@ impl PinterestClient {
         )?;
 
         let (status, body) = executor(request).await?;
-        parse_boards_response(status, &body)
+        parse_boards_response(status, &body, Some(target_user))
+    }
+
+    pub fn build_user_following_request(
+        &self,
+        base_url: &str,
+        username: &str,
+        bookmark: Option<&str>,
+    ) -> Result<Option<reqwest::Request>> {
+        let target_user = username.trim();
+        if target_user.is_empty() || is_end_bookmark(bookmark) {
+            return Ok(None);
+        }
+
+        let mut options = json!({
+            "username": target_user,
+            "page_size": 50,
+            "field_set_key": "grid_item"
+        });
+        if let Some(bm) = normalize_bookmark(bookmark) {
+            options["bookmarks"] = json!([bm]);
+        }
+
+        let source_url = format!("/{}/following/", target_user);
+        Ok(Some(self.build_resource_get_request(
+            base_url,
+            "UserFollowingResource",
+            "get",
+            &source_url,
+            options,
+            json!({}),
+        )?))
+    }
+
+    pub fn build_board_following_request(
+        &self,
+        base_url: &str,
+        username: &str,
+        bookmark: Option<&str>,
+    ) -> Result<Option<reqwest::Request>> {
+        let target_user = username.trim();
+        if target_user.is_empty() || is_end_bookmark(bookmark) {
+            return Ok(None);
+        }
+
+        let mut options = json!({
+            "username": target_user,
+            "page_size": 50,
+            "field_set_key": "board_card"
+        });
+        if let Some(bm) = normalize_bookmark(bookmark) {
+            options["bookmarks"] = json!([bm]);
+        }
+
+        let source_url = format!("/{}/following/", target_user);
+        Ok(Some(self.build_resource_get_request(
+            base_url,
+            "BoardFollowingResource",
+            "get",
+            &source_url,
+            options,
+            json!({}),
+        )?))
+    }
+
+    pub async fn fetch_following(&self) -> Result<(Vec<FollowedUser>, Vec<Board>)> {
+        let username = self.username.clone();
+        self.fetch_following_with("https://www.pinterest.com", &username, |req| {
+            let client = self.clone();
+            async move { client.execute_text_request(req).await }
+        })
+        .await
+    }
+
+    pub async fn fetch_following_with<F, Fut>(
+        &self,
+        base_url: &str,
+        username: &str,
+        executor: F,
+    ) -> Result<(Vec<FollowedUser>, Vec<Board>)>
+    where
+        F: Fn(reqwest::Request) -> Fut,
+        Fut: std::future::Future<Output = Result<(reqwest::StatusCode, String)>>,
+    {
+        let mut users = Vec::new();
+        let mut boards = Vec::new();
+        let mut seen_users = HashSet::new();
+        let mut seen_boards = HashSet::new();
+
+        let mut user_bm: Option<String> = None;
+        let mut user_err: Option<anyhow::Error> = None;
+        for _ in 0..4 {
+            let Some(request) =
+                self.build_user_following_request(base_url, username, user_bm.as_deref())?
+            else {
+                break;
+            };
+            match executor(request).await {
+                Ok((status, body)) => {
+                    match parse_user_following_response(status, &body) {
+                        Ok((page_users, page_boards, next_bm)) => {
+                            for user in page_users {
+                                if seen_users.insert(user.username.clone()) {
+                                    users.push(user);
+                                }
+                            }
+                            for board in page_boards {
+                                if seen_boards.insert(board.id.clone()) {
+                                    boards.push(board);
+                                }
+                            }
+                            match next_bm {
+                                Some(bm) => user_bm = Some(bm),
+                                None => break,
+                            }
+                        }
+                        Err(e) => {
+                            user_err = Some(e);
+                            break;
+                        }
+                    }
+                }
+                Err(e) => {
+                    user_err = Some(e);
+                    break;
+                }
+            }
+        }
+
+        // Также догружаем явно отслеживаемые доски (BoardFollowingResource).
+        let mut board_bm: Option<String> = None;
+        let mut board_err: Option<anyhow::Error> = None;
+        for _ in 0..4 {
+            let Some(request) =
+                self.build_board_following_request(base_url, username, board_bm.as_deref())?
+            else {
+                break;
+            };
+            match executor(request).await {
+                Ok((status, body)) => match parse_board_following_response(status, &body) {
+                    Ok((page_boards, next_bm)) => {
+                        for board in page_boards {
+                            if seen_boards.insert(board.id.clone()) {
+                                boards.push(board);
+                            }
+                        }
+                        match next_bm {
+                            Some(bm) => board_bm = Some(bm),
+                            None => break,
+                        }
+                    }
+                    Err(e) => {
+                        board_err = Some(e);
+                        break;
+                    }
+                },
+                Err(e) => {
+                    board_err = Some(e);
+                    break;
+                }
+            }
+        }
+
+        if users.is_empty() && boards.is_empty() {
+            if let Some(err) = user_err.or(board_err) {
+                return Err(err);
+            }
+        }
+
+        Ok((users, boards))
+    }
+
+    pub fn build_board_sections_request(
+        &self,
+        base_url: &str,
+        board_id: &str,
+        bookmark: Option<&str>,
+    ) -> Result<Option<reqwest::Request>> {
+        let trimmed_id = board_id.trim();
+        if trimmed_id.is_empty() || is_end_bookmark(bookmark) {
+            return Ok(None);
+        }
+
+        let mut options = json!({
+            "board_id": trimmed_id,
+            "field_set_key": "react_board_sections",
+            "page_size": 50
+        });
+        if let Some(bm) = normalize_bookmark(bookmark) {
+            options["bookmarks"] = json!([bm]);
+        }
+
+        Ok(Some(self.build_resource_get_request(
+            base_url,
+            "BoardSectionsResource",
+            "get",
+            "/",
+            options,
+            json!({}),
+        )?))
+    }
+
+    pub async fn fetch_board_sections(&self, board_id: &str) -> Result<Vec<BoardSection>> {
+        self.fetch_board_sections_with("https://www.pinterest.com", board_id, |req| {
+            let client = self.clone();
+            async move { client.execute_text_request(req).await }
+        })
+        .await
+    }
+
+    pub async fn fetch_board_sections_with<F, Fut>(
+        &self,
+        base_url: &str,
+        board_id: &str,
+        executor: F,
+    ) -> Result<Vec<BoardSection>>
+    where
+        F: Fn(reqwest::Request) -> Fut,
+        Fut: std::future::Future<Output = Result<(reqwest::StatusCode, String)>>,
+    {
+        let mut all_sections = Vec::new();
+        let mut seen = HashSet::new();
+        let mut bm: Option<String> = None;
+
+        for _ in 0..4 {
+            let Some(request) =
+                self.build_board_sections_request(base_url, board_id, bm.as_deref())?
+            else {
+                break;
+            };
+            let (status, body) = executor(request).await?;
+            let (sections, next_bm) = parse_board_sections_response(status, &body, board_id)?;
+            for section in sections {
+                if seen.insert(section.id.clone()) {
+                    all_sections.push(section);
+                }
+            }
+            match next_bm {
+                Some(next) => bm = Some(next),
+                None => break,
+            }
+        }
+
+        Ok(all_sections)
+    }
+
+    pub fn build_board_section_pins_request(
+        &self,
+        base_url: &str,
+        section_id: &str,
+        bookmark: Option<&str>,
+    ) -> Result<Option<reqwest::Request>> {
+        let trimmed_id = section_id.trim();
+        if trimmed_id.is_empty() || is_end_bookmark(bookmark) {
+            return Ok(None);
+        }
+
+        let mut options = json!({
+            "section_id": trimmed_id,
+            "page_size": 25
+        });
+        if let Some(bm) = normalize_bookmark(bookmark) {
+            options["bookmarks"] = json!([bm]);
+        }
+
+        Ok(Some(self.build_resource_get_request(
+            base_url,
+            "BoardSectionPinsResource",
+            "get",
+            "/",
+            options,
+            json!({}),
+        )?))
+    }
+
+    pub async fn fetch_board_section_pins(
+        &self,
+        section_id: &str,
+        section_label: &str,
+        bookmark: Option<String>,
+    ) -> Result<(Vec<PinData>, Option<String>)> {
+        self.fetch_board_section_pins_with(
+            "https://www.pinterest.com",
+            section_id,
+            section_label,
+            bookmark,
+            |req| {
+                let client = self.clone();
+                async move { client.execute_text_request(req).await }
+            },
+        )
+        .await
+    }
+
+    pub async fn fetch_board_section_pins_with<F, Fut>(
+        &self,
+        base_url: &str,
+        section_id: &str,
+        section_label: &str,
+        bookmark: Option<String>,
+        executor: F,
+    ) -> Result<(Vec<PinData>, Option<String>)>
+    where
+        F: FnOnce(reqwest::Request) -> Fut,
+        Fut: std::future::Future<Output = Result<(reqwest::StatusCode, String)>>,
+    {
+        let Some(request) =
+            self.build_board_section_pins_request(base_url, section_id, bookmark.as_deref())?
+        else {
+            return Ok((Vec::new(), None));
+        };
+
+        let (status, body) = executor(request).await?;
+        parse_board_feed_response(status, &body, section_label)
     }
 
     pub fn build_board_feed_request(
@@ -552,7 +876,34 @@ impl PinterestClient {
     }
 }
 
-pub fn parse_boards_response(status: reqwest::StatusCode, body: &str) -> Result<Vec<Board>> {
+pub fn parse_board_object(item: &Value, default_owner_username: Option<&str>) -> Option<Board> {
+    let id = item["id"].as_str()?;
+    let owner_username = item["owner"]["username"]
+        .as_str()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            default_owner_username
+                .map(str::trim)
+                .filter(|u| !u.is_empty())
+                .map(str::to_string)
+        });
+
+    Some(Board {
+        id: id.to_string(),
+        name: item["name"].as_str().unwrap_or("Без названия").to_string(),
+        pin_count: item["pin_count"].as_u64().unwrap_or(0) as usize,
+        section_count: item["section_count"].as_u64().unwrap_or(0) as usize,
+        owner_username,
+    })
+}
+
+pub fn parse_boards_response(
+    status: reqwest::StatusCode,
+    body: &str,
+    default_owner_username: Option<&str>,
+) -> Result<Vec<Board>> {
     if !status.is_success() {
         return Err(anyhow!("HTTP {} при загрузке досок", status));
     }
@@ -566,14 +917,129 @@ pub fn parse_boards_response(status: reqwest::StatusCode, body: &str) -> Result<
 
     Ok(arr
         .iter()
+        .filter_map(|item| parse_board_object(item, default_owner_username))
+        .collect())
+}
+
+pub fn parse_followed_user_object(item: &Value) -> Option<FollowedUser> {
+    let username = item["username"]
+        .as_str()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())?;
+    let id = item["id"]
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| username.to_string());
+    let full_name = item["full_name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or(username)
+        .to_string();
+
+    Some(FollowedUser {
+        id,
+        username: username.to_string(),
+        full_name,
+        pin_count: item["pin_count"].as_u64().unwrap_or(0) as usize,
+        board_count: item["board_count"].as_u64().unwrap_or(0) as usize,
+    })
+}
+
+pub fn parse_user_following_response(
+    status: reqwest::StatusCode,
+    body: &str,
+) -> Result<(Vec<FollowedUser>, Vec<Board>, Option<String>)> {
+    if !status.is_success() {
+        return Err(anyhow!("HTTP {} при загрузке подписок", status));
+    }
+
+    let resp: Value = serde_json::from_str(body)
+        .map_err(|_| anyhow!("HTTP {}: не JSON-ответ ({})", status, &body[..body.len().min(120)]))?;
+
+    let arr = resp["resource_response"]["data"]
+        .as_array()
+        .ok_or_else(|| anyhow!("Не удалось получить список подписок (HTTP {})", status))?;
+
+    let mut users = Vec::new();
+    let mut boards = Vec::new();
+
+    for item in arr {
+        let item_type = item["type"].as_str().unwrap_or("");
+        if item_type == "board" || (item_type.is_empty() && item["name"].is_string() && item["username"].is_null()) {
+            if let Some(board) = parse_board_object(item, None) {
+                boards.push(board);
+            }
+        } else if let Some(user) = parse_followed_user_object(item) {
+            users.push(user);
+        }
+    }
+
+    Ok((users, boards, extract_bookmark(&resp)))
+}
+
+pub fn parse_board_following_response(
+    status: reqwest::StatusCode,
+    body: &str,
+) -> Result<(Vec<Board>, Option<String>)> {
+    if !status.is_success() {
+        return Err(anyhow!("HTTP {} при загрузке отслеживаемых досок", status));
+    }
+
+    let resp: Value = serde_json::from_str(body)
+        .map_err(|_| anyhow!("HTTP {}: не JSON-ответ ({})", status, &body[..body.len().min(120)]))?;
+
+    let arr = resp["resource_response"]["data"]
+        .as_array()
+        .ok_or_else(|| anyhow!("Не удалось получить список отслеживаемых досок (HTTP {})", status))?;
+
+    let boards = arr
+        .iter()
+        .filter_map(|item| parse_board_object(item, None))
+        .collect();
+    Ok((boards, extract_bookmark(&resp)))
+}
+
+pub fn parse_board_sections_response(
+    status: reqwest::StatusCode,
+    body: &str,
+    board_id: &str,
+) -> Result<(Vec<BoardSection>, Option<String>)> {
+    if !status.is_success() {
+        return Err(anyhow!("HTTP {} при загрузке поддосок", status));
+    }
+
+    let resp: Value = serde_json::from_str(body)
+        .map_err(|_| anyhow!("HTTP {}: не JSON-ответ ({})", status, &body[..body.len().min(120)]))?;
+
+    let arr = resp["resource_response"]["data"]
+        .as_array()
+        .ok_or_else(|| anyhow!("Не удалось получить список поддосок (HTTP {})", status))?;
+
+    let sections = arr
+        .iter()
         .filter_map(|item| {
-            item["id"].as_str().map(|id| Board {
+            let id = item["id"].as_str()?;
+            let title = item["title"]
+                .as_str()
+                .or_else(|| item["name"].as_str())
+                .unwrap_or("Без названия")
+                .trim()
+                .to_string();
+            Some(BoardSection {
                 id: id.to_string(),
-                name: item["name"].as_str().unwrap_or("Без названия").to_string(),
+                board_id: board_id.to_string(),
+                title: if title.is_empty() {
+                    format!("Поддоска {id}")
+                } else {
+                    title
+                },
                 pin_count: item["pin_count"].as_u64().unwrap_or(0) as usize,
             })
         })
-        .collect())
+        .collect();
+
+    Ok((sections, extract_bookmark(&resp)))
 }
 
 pub fn parse_board_feed_response(

@@ -7,7 +7,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 pub fn can_delete_pin_in_details(app: &PinterestApp, tab: &OpenPinTab) -> bool {
-    tab.is_board_pin && app.selected_board().is_some()
+    tab.is_board_pin && app.selected_own_board().is_some()
 }
 
 pub fn render_pin_actions_and_meta(

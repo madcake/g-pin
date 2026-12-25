@@ -5,12 +5,14 @@ use gpui_kit::component::dock::{
 use gpui_kit::{Bounds, px, point, size};
 use grab_pinterest::cache::AppCache;
 use grab_pinterest::state::tabs::{compute_clamped_pan, compute_clamped_pan_in_viewport};
+use grab_pinterest::models::BoardsSidebarTab;
 use grab_pinterest::ui::dock_panels::{
     CENTER_MIN_HEIGHT, CENTER_MIN_WIDTH, DEFAULT_BOTTOM_DOCK_HEIGHT, DEFAULT_FEED_PANEL_WIDTH,
     DEFAULT_LEFT_DOCK_WIDTH, DEFAULT_RIGHT_DOCK_WIDTH, WORKSPACE_DOCK_SPECS, WORKSPACE_DOCK_VERSION,
-    boards_panel_title, default_workspace_dock_state, editor_base_image_width, editor_panel_title,
-    extract_restored_panel_widths, pin_details_panel_title, recommendations_panel_title,
-    should_update_feed_panel_width, validate_workspace_dock_state,
+    boards_panel_title, boards_panel_title_for_tab, default_workspace_dock_state,
+    editor_base_image_width, editor_panel_title, extract_restored_panel_widths,
+    pin_details_panel_title, recommendations_panel_title, should_update_feed_panel_width,
+    validate_workspace_dock_state,
 };
 use std::path::PathBuf;
 
@@ -58,6 +60,18 @@ fn workspace_dock_specs_match_five_panel_architecture() {
 fn dock_panel_titles_format_counts_active_pin_and_fallbacks() {
     assert_eq!(boards_panel_title(0), "Доски");
     assert_eq!(boards_panel_title(12), "Доски (12)");
+    assert_eq!(
+        boards_panel_title_for_tab(BoardsSidebarTab::MyBoards, 12, 4),
+        "Доски (12)"
+    );
+    assert_eq!(
+        boards_panel_title_for_tab(BoardsSidebarTab::Following, 12, 0),
+        "Подписки"
+    );
+    assert_eq!(
+        boards_panel_title_for_tab(BoardsSidebarTab::Following, 12, 4),
+        "Подписки (4)"
+    );
 
     assert_eq!(editor_panel_title(None), "Изображение");
     assert_eq!(editor_panel_title(Some("   ")), "Изображение");

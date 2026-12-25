@@ -1,3 +1,4 @@
+use crate::models::{BoardSelectionTarget, BoardsSidebarTab};
 use crate::state::PinterestApp;
 use crate::ui::feed::{feed_header_title, render_feed_column};
 use crate::ui::pin_actions::render_pin_actions_and_meta;
@@ -69,6 +70,23 @@ pub fn boards_panel_title(boards_count: usize) -> String {
         format!("Доски ({boards_count})")
     } else {
         "Доски".to_string()
+    }
+}
+
+pub fn boards_panel_title_for_tab(
+    tab: BoardsSidebarTab,
+    boards_count: usize,
+    following_count: usize,
+) -> String {
+    match tab {
+        BoardsSidebarTab::MyBoards => boards_panel_title(boards_count),
+        BoardsSidebarTab::Following => {
+            if following_count > 0 {
+                format!("Подписки ({following_count})")
+            } else {
+                "Подписки".to_string()
+            }
+        }
     }
 }
 
@@ -491,7 +509,12 @@ impl BasePanel for BoardsPanel {
 
 impl Panel for BoardsPanel {
     fn title(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        boards_panel_title(self.app.read(cx).boards.len())
+        let app = self.app.read(cx);
+        boards_panel_title_for_tab(
+            app.boards_sidebar_tab,
+            app.boards.len(),
+            app.followed_users.len() + app.followed_boards.len(),
+        )
     }
 
     fn inner_padding(&self, _cx: &App) -> bool {
@@ -549,7 +572,11 @@ impl BasePanel for FeedPanel {
 impl Panel for FeedPanel {
     fn title(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let app = self.app.read(cx);
-        let board_name = app.selected_board().map(|b| b.name);
+        let board_name = app
+            .selected_target
+            .as_ref()
+            .map(BoardSelectionTarget::display_name)
+            .or_else(|| app.selected_board().map(|b| b.name));
         feed_header_title(
             app.feed_type,
             app.active_search_query.as_deref(),
