@@ -1,6 +1,6 @@
 use gpui_kit::{px, size};
-use grab_pinterest::models::PinData;
-use grab_pinterest::ui::feed_delegate::{
+use gpin::models::PinData;
+use gpin::ui::feed_delegate::{
     CARD_GAP, CARD_MARGIN_V, CARD_PADDING_H, CARD_PADDING_V, DEFAULT_IMAGE_HEIGHT,
     FeedItemEntry, LOADING_CARD_HEIGHT, TITLE_HEIGHT, compute_feed_item_sizes,
 };
@@ -22,7 +22,7 @@ fn sample_pin(id: &str, title: &str) -> PinData {
 }
 
 fn write_temp_png(name: &str, width: u32, height: u32) -> PathBuf {
-    let dir = std::env::temp_dir().join("grab_pinterest_feed_tests");
+    let dir = std::env::temp_dir().join("gpin_feed_tests");
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join(name);
     let img = image::RgbaImage::new(width, height);
@@ -67,7 +67,7 @@ fn feed_item_entry_computes_dynamic_height_from_image_aspect_ratio() {
 
 #[test]
 fn feed_item_entry_handles_missing_and_invalid_image_files_gracefully() {
-    let missing = PathBuf::from("/nonexistent/grab_pinterest/missing.png");
+    let missing = PathBuf::from("/nonexistent/gpin/missing.png");
     let entry_missing = FeedItemEntry::from_pin(sample_pin("4", "Missing"), Some(missing));
     assert_eq!(entry_missing.image_dims, None);
     assert_eq!(
@@ -75,7 +75,7 @@ fn feed_item_entry_handles_missing_and_invalid_image_files_gracefully() {
         DEFAULT_IMAGE_HEIGHT
     );
 
-    let dir = std::env::temp_dir().join("grab_pinterest_feed_tests");
+    let dir = std::env::temp_dir().join("gpin_feed_tests");
     let _ = std::fs::create_dir_all(&dir);
     let corrupt = dir.join("corrupt.png");
     std::fs::write(&corrupt, b"not an image").unwrap();

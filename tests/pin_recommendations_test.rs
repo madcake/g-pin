@@ -1,11 +1,11 @@
-use grab_pinterest::api::boards::{
+use gpin::api::boards::{
     build_pin_recommendations_fallback_query, build_related_modules_options,
     build_related_pin_feed_options, parse_related_pins_response,
 };
-use grab_pinterest::api::parser::parse_pin_object;
-use grab_pinterest::api::PinterestClient;
-use grab_pinterest::cache::AppCache;
-use grab_pinterest::models::PinData;
+use gpin::api::parser::parse_pin_object;
+use gpin::api::PinterestClient;
+use gpin::cache::AppCache;
+use gpin::models::PinData;
 use serde_json::{json, Value};
 
 fn sample_pin(id: &str, title: &str, description: &str, board: &str) -> PinData {

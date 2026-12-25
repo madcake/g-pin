@@ -1,14 +1,14 @@
 use gpui_kit::component::tab::{Tab, TabBar, TabVariant};
 use gpui_kit::component::{Selectable as _, Sizable as _, Size};
 use gpui_kit::px;
-use grab_pinterest::models::PinData;
-use grab_pinterest::state::tabs::{
+use gpin::models::PinData;
+use gpin::state::tabs::{
     OpenTabAction, TabMetaState, TabOpenMode, apply_open_pin_preview_or_new,
     close_tabs_to_right_vec, next_active_tab_after_open, reorder_tabs_vec,
     resolve_tab_open_action, retain_only_tab_idx, tab_open_mode_for_click,
     tab_open_mode_for_click_count, tab_open_mode_for_mouse_down,
 };
-use grab_pinterest::ui::tab_bar::{
+use gpin::ui::tab_bar::{
     TAB_LABEL_MAX_CHARS, TAB_MAX_WIDTH, format_pin_tab_title, tab_click_should_duplicate_count,
 };
 

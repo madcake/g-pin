@@ -1,8 +1,8 @@
-use grab_pinterest::api::boards::{
+use gpin::api::boards::{
     build_board_recommendations_options, extract_bookmark, parse_board_recommendations_response,
 };
-use grab_pinterest::api::PinterestClient;
-use grab_pinterest::cache::AppCache;
+use gpin::api::PinterestClient;
+use gpin::cache::AppCache;
 use serde_json::{json, Value};
 
 #[test]

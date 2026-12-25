@@ -1,8 +1,8 @@
 [package]
-name = "grab-pinterest"
+name = "gpin"
 version = "0.1.0"
 edition = "2021"
-description = "Fast desktop Pinterest browser, board/recommendation viewer, and downloader built with Rust and GPUI."
+description = "gPin — fast desktop Pinterest browser, board/recommendation viewer, and downloader built with Rust and GPUI."
 readme = "README.md"
 
 [dependencies]

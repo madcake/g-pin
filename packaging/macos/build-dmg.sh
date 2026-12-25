@@ -16,7 +16,7 @@ if [ ! -d "$APP_BUNDLE" ]; then
 fi
 
 APP_NAME="$(basename "$APP_BUNDLE")"
-STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/grab-pinterest-dmg.XXXXXX")"
+STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gpin-dmg.XXXXXX")"
 cleanup() {
   rm -rf "$STAGE_DIR"
 }
@@ -35,7 +35,7 @@ fi
 mkdir -p "$(dirname "$OUTPUT_DMG")"
 rm -f "$OUTPUT_DMG"
 hdiutil create \
-  -volname "Grab Pinterest" \
+  -volname "gPin" \
   -srcfolder "$STAGE_DIR" \
   -ov \
   -format UDZO \

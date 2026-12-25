@@ -1,31 +1,31 @@
 use gpui_kit::component::select::SelectItem;
 use gpui_kit::component::IndexPath;
-use grab_pinterest::cache::AppCache;
-use grab_pinterest::models::{
+use gpin::cache::AppCache;
+use gpin::models::{
     Board, BoardSection, BoardSelectionTarget, FeedType, PinData, PinRecsSource,
 };
-use grab_pinterest::state::auth::{
+use gpin::state::auth::{
     build_board_select_items, normalize_username_input, parse_and_normalize_cookie,
     validate_login_credentials,
 };
-use grab_pinterest::state::feed::{
+use gpin::state::feed::{
     append_unique_feed_items, filter_unseen_pins, next_feed_index, normalize_search_query,
     resolve_next_feed_pins, search_cache_board_key, FeedBatchCursor,
 };
-use grab_pinterest::state::mutations::{
+use gpin::state::mutations::{
     format_delete_pin_result, format_repin_result, should_refresh_feed_after_repin,
     validate_delete_pin_target, validate_new_pin_image_url, validate_repin_target,
 };
-use grab_pinterest::state::tabs::{
+use gpin::state::tabs::{
     append_unique_recommendations, compute_clamped_pan, compute_next_zoom,
     next_active_tab_after_close,
 };
-use grab_pinterest::state::BoardSelectItem;
-use grab_pinterest::ui::boards_list::BoardsListDelegate;
-use grab_pinterest::ui::feed::{feed_header_title, feed_mode_label, toggle_feed_type};
-use grab_pinterest::ui::feed_delegate::FeedItemEntry;
-use grab_pinterest::ui::recs_grid::recs_source_label;
-use grab_pinterest::ui::zoom_viewer::{
+use gpin::state::BoardSelectItem;
+use gpin::ui::boards_list::BoardsListDelegate;
+use gpin::ui::feed::{feed_header_title, feed_mode_label, toggle_feed_type};
+use gpin::ui::feed_delegate::FeedItemEntry;
+use gpin::ui::recs_grid::recs_source_label;
+use gpin::ui::zoom_viewer::{
     detail_image_status_label, resolve_detail_image, DetailImageStatus,
 };
 use std::collections::HashSet;
@@ -459,7 +459,7 @@ fn feed_dedup_prevents_cached_single_pin_from_rendering_twice() {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let root = std::env::temp_dir().join(format!(
-        "grab_pinterest_feed_dedup_{}_{}",
+        "gpin_feed_dedup_{}_{}",
         std::process::id(),
         nanos
     ));
@@ -547,7 +547,7 @@ fn feed_resolution_skips_cached_overlap_across_multiple_network_pages() {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let root = std::env::temp_dir().join(format!(
-        "grab_pinterest_feed_multipage_{}_{}",
+        "gpin_feed_multipage_{}_{}",
         std::process::id(),
         nanos
     ));

@@ -1,4 +1,4 @@
-# Grab Pinterest (`grab-pinterest`)
+# gPin (`gpin`)
 
 Fast, GPU-accelerated desktop client for browsing Pinterest boards, exploring recommendations, inspecting high-resolution originals, and saving or repinning pins — built in Rust with [GPUI / `gpui-kit`](https://github.com/zed-industries/zed).
 
@@ -30,7 +30,7 @@ Fast, GPU-accelerated desktop client for browsing Pinterest boards, exploring re
 
 ## Authentication Setup
 
-Grab Pinterest uses your existing Pinterest web session:
+gPin uses your existing Pinterest web session via built-in WebView login (**Войти через Pinterest**) or manual Cookie / cURL fallback:
 
 1. Sign in to [pinterest.com](https://www.pinterest.com/) in your browser.
 2. Open DevTools -> Application/Storage -> Cookies (or Network tab headers) and copy:
@@ -86,6 +86,6 @@ cargo test
 
 Every push and pull request runs `cargo check`, `cargo clippy -- -D warnings`, and `cargo test` on `macos-15` and `windows-latest`.
 
-Release archives (`grab-pinterest-macos-arm64.zip`, `grab-pinterest-macos-x86_64.zip`, `grab-pinterest-windows-x86_64.zip`, plus `SHA256SUMS.txt`) are built and published in **Release (`release.yml`)**:
+Release installers and archives (`gpin-macos-arm64.dmg`, `gpin-macos-arm64.zip`, `gpin-linux-x86_64.deb`, `gpin-linux-x86_64.tar.gz`, `gpin-windows-x86_64-setup.exe`, `gpin-windows-x86_64.zip`, plus `SHA256SUMS.txt`) are built and published in **Release (`release.yml`)**:
 - **PR Merge (`pr-merge.yml`)**: Merging a pull request into `main`/`master` runs only tests and lint checks (`cargo check`, `cargo clippy`, `cargo test`), without building release binaries.
-- **Release (`release.yml`)**: Triggered by merging a pull request into `main`/`master` (publishes prerelease `pr-<number>` with checksums and posts the release link to the PR), pushing a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`), or running the **Release** workflow manually.
+- **Release (`release.yml`)**: Triggered when a GitHub Release is published (`release: types: [published]`), by merging a pull request into `main`/`master` (publishes prerelease `pr-<number>` with checksums and posts the release link to the PR), pushing a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`), or running the **Release** workflow manually.

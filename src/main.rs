@@ -1,10 +1,10 @@
-use grab_pinterest::app_icon::{APP_ICON_PNG, apply_macos_dock_icon, load_window_icon};
-use grab_pinterest::state::*;
-use grab_pinterest::ui::dock_panels::{WORKSPACE_WINDOW_MIN_HEIGHT, WORKSPACE_WINDOW_MIN_WIDTH};
+use gpin::app_icon::{APP_ICON_PNG, apply_macos_dock_icon, load_window_icon};
+use gpin::state::*;
+use gpin::ui::dock_panels::{WORKSPACE_WINDOW_MIN_HEIGHT, WORKSPACE_WINDOW_MIN_WIDTH};
 use gpui_kit::*;
 
 fn main() {
-    if let Some(exit_code) = grab_pinterest::auth_webview::maybe_run_webview_auth_subprocess() {
+    if let Some(exit_code) = gpin::auth_webview::maybe_run_webview_auth_subprocess() {
         std::process::exit(exit_code);
     }
 
@@ -43,6 +43,10 @@ fn main() {
                         px(WORKSPACE_WINDOW_MIN_WIDTH),
                         px(WORKSPACE_WINDOW_MIN_HEIGHT),
                     )),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("gPin".into()),
+                        ..Default::default()
+                    }),
                     icon: load_window_icon(),
                     ..Default::default()
                 },

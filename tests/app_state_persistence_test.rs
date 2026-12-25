@@ -1,7 +1,7 @@
-use grab_pinterest::cache::AppCache;
-use grab_pinterest::models::{Board, PinData, SavedAppState};
-use grab_pinterest::state::resolve_selected_board_id;
-use grab_pinterest::state::tabs::{
+use gpin::cache::AppCache;
+use gpin::models::{Board, PinData, SavedAppState};
+use gpin::state::resolve_selected_board_id;
+use gpin::state::tabs::{
     SavePinOutcome, default_pin_save_dir, execute_pin_save, prepare_pin_save_prompt_args_with_dir,
 };
 use std::path::PathBuf;
@@ -12,7 +12,7 @@ fn temp_cache(name: &str) -> (AppCache, PathBuf) {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let root = std::env::temp_dir().join(format!(
-        "grab_pinterest_state_{}_{}_{}",
+        "gpin_state_{}_{}_{}",
         name,
         std::process::id(),
         nanos
