@@ -388,3 +388,109 @@ fn image_path_and_existing_cached_image_handle_extensions_and_min_size() {
 
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn os_storage_dirs_resolve_per_platform_and_migrate_legacy_files() {
+    // 1. macOS -> ~/.gpin (данные, cache/ и session.json внутри ~/.gpin)
+    let mac_dirs = AppCache::resolve_os_storage_dirs_for(
+        true,
+        Some(PathBuf::from("/Users/alice")),
+        Some(PathBuf::from("/Users/alice/Library/Application Support")),
+        Some(PathBuf::from("/Users/alice/Library/Caches")),
+        Some(PathBuf::from("/Users/alice/Library/Application Support")),
+    );
+    assert_eq!(mac_dirs.data_dir, PathBuf::from("/Users/alice/.gpin"));
+    assert_eq!(
+        mac_dirs.cache_dir,
+        PathBuf::from("/Users/alice/.gpin/cache")
+    );
+    assert_eq!(
+        mac_dirs.session_file,
+        PathBuf::from("/Users/alice/.gpin/session.json")
+    );
+
+    // 2. Linux / Windows -> системные XDG / LocalAppData каталоги
+    let other_dirs = AppCache::resolve_os_storage_dirs_for(
+        false,
+        Some(PathBuf::from("/home/alice")),
+        Some(PathBuf::from("/home/alice/.local/share")),
+        Some(PathBuf::from("/home/alice/.cache")),
+        Some(PathBuf::from("/home/alice/.config")),
+    );
+    assert_eq!(
+        other_dirs.data_dir,
+        PathBuf::from("/home/alice/.local/share/gpin")
+    );
+    assert_eq!(other_dirs.cache_dir, PathBuf::from("/home/alice/.cache/gpin"));
+    assert_eq!(
+        other_dirs.session_file,
+        PathBuf::from("/home/alice/.config/gpin/session.json")
+    );
+
+    // 3. Миграция легаси ./cred_root и ./cache в новую целевую директорию ОС
+    let nanos = SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let sandbox = std::env::temp_dir().join(format!(
+        "gpin_os_migrate_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    let legacy_base = sandbox.join("legacy_cwd");
+    let target_root = sandbox.join("home_gpin");
+    let legacy_cred = legacy_base.join("cred_root");
+    let legacy_cache = legacy_base.join("cache");
+    std::fs::create_dir_all(&legacy_cred).unwrap();
+    std::fs::create_dir_all(legacy_cache.join("images")).unwrap();
+    std::fs::create_dir_all(legacy_cache.join("board_pins").join("feeds")).unwrap();
+
+    let state = SavedAppState {
+        selected_board_id: Some("b_legacy".into()),
+        ..Default::default()
+    };
+    std::fs::write(
+        legacy_cred.join("app_state.json"),
+        serde_json::to_string(&state).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(legacy_cred.join("dock_layout.json"), "{\"version\":1}").unwrap();
+    std::fs::write(
+        legacy_cred.join("rust_session.json"),
+        serde_json::json!({
+            "username": "migrated",
+            "cookie": "csrftoken=c1; _pinterest_sess=s1"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(legacy_cache.join("images").join("sample.jpg"), vec![1u8; 300]).unwrap();
+    std::fs::write(
+        legacy_cache.join("board_pins").join("feeds").join("b1_pins.json"),
+        "[]",
+    )
+    .unwrap();
+
+    let migrated_cache = AppCache::with_storage_dirs(
+        &target_root,
+        target_root.join("cache"),
+        Some(target_root.join("session.json")),
+        false,
+    );
+    migrated_cache.migrate_legacy_dir_if_needed(&legacy_base);
+
+    assert_eq!(
+        migrated_cache.load_app_state().selected_board_id.as_deref(),
+        Some("b_legacy")
+    );
+    assert!(migrated_cache.dock_state_file().is_file());
+    assert_eq!(
+        migrated_cache.load_session(),
+        Some(("migrated".into(), "csrftoken=c1; _pinterest_sess=s1".into()))
+    );
+    assert!(!legacy_cred.join("rust_session.json").exists());
+    assert!(migrated_cache.images_dir.join("sample.jpg").is_file());
+    assert!(migrated_cache.board_feeds_dir.join("b1_pins.json").is_file());
+
+    let _ = std::fs::remove_dir_all(sandbox);
+}

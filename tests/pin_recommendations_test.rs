@@ -47,10 +47,14 @@ fn related_pin_feed_and_modules_options_handle_bookmarks() {
 
 #[test]
 fn related_pin_requests_use_pin_source_url_and_resource_paths() {
+    let temp_root = std::env::temp_dir().join(format!(
+        "gpin_pin_recs_test_{}",
+        std::process::id()
+    ));
     let client = PinterestClient::new(
         "testuser".to_string(),
         "csrftoken=abc".to_string(),
-        AppCache::new(),
+        AppCache::with_root(&temp_root),
     )
     .unwrap();
 

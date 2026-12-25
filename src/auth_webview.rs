@@ -352,7 +352,7 @@ fn run_standalone_webview_auth_process() -> i32 {
         }
     };
 
-    let cache = AppCache::new();
+    let cache = AppCache::with_root(std::env::temp_dir().join("gpin_webview_auth"));
     let (verify_tx, verify_rx) = mpsc::channel::<std::result::Result<VerifiedWebViewSession, String>>();
     let mut is_verifying = false;
     let mut last_failed_header: Option<String> = None;
