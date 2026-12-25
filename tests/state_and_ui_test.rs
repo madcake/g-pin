@@ -26,7 +26,7 @@ use gpin::ui::feed::{feed_header_title, feed_mode_label, toggle_feed_type};
 use gpin::ui::feed_delegate::FeedItemEntry;
 use gpin::ui::recs_grid::recs_source_label;
 use gpin::ui::zoom_viewer::{
-    detail_image_status_label, resolve_detail_image, DetailImageStatus,
+    detail_image_status_label, resolve_detail_image, zoom_delta_from_scroll, DetailImageStatus,
 };
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -99,6 +99,34 @@ fn zoom_and_pan_calculations_clamp_within_viewport_bounds() {
     // При отсутствии image_size используется aspect 1.4 -> height = 920 * 1.4 = 1288 -> min_y = -748
     let (_, py_fallback) = compute_clamped_pan(2.0, None, 0.0, -900.0);
     assert_eq!(py_fallback, -748.0);
+
+    // Колёсико мыши / тачпад (без модификаторов) рассчитывает шаг масштаба и игнорирует горизонтальный скролл
+    assert_eq!(
+        zoom_delta_from_scroll(gpui_kit::ScrollDelta::Lines(gpui_kit::point(3.0, 0.0))),
+        None
+    );
+    assert!(
+        zoom_delta_from_scroll(gpui_kit::ScrollDelta::Lines(gpui_kit::point(0.0, 1.0)))
+            .is_some_and(|d| (0.0..=0.5).contains(&d) && d > 0.0)
+    );
+    assert!(
+        zoom_delta_from_scroll(gpui_kit::ScrollDelta::Lines(gpui_kit::point(0.0, -1.0)))
+            .is_some_and(|d| (-0.5..0.0).contains(&d))
+    );
+    assert!(
+        zoom_delta_from_scroll(gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+            gpui_kit::px(0.0),
+            gpui_kit::px(10.0),
+        )))
+        .is_some_and(|d| (d - 0.08).abs() < 1e-5)
+    );
+    assert_eq!(
+        zoom_delta_from_scroll(gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+            gpui_kit::px(0.0),
+            gpui_kit::px(-100.0),
+        ))),
+        Some(-0.25)
+    );
 }
 
 #[test]
@@ -442,7 +470,7 @@ fn detail_image_keeps_preview_until_original_is_decoded_without_flicker() {
     assert_eq!(detail_image_status_label(ready.status, false), "Оригинал (orig)");
     assert_eq!(
         detail_image_status_label(ready.status, true),
-        "Зажмите ЛКМ для перетаскивания"
+        "Колёсико — масштаб, зажмите ЛКМ для перетаскивания"
     );
 
     // 4. Ошибка декодирования оригинала -> остаётся превью и корректный статус

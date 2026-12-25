@@ -7,7 +7,7 @@ Fast, GPU-accelerated desktop client for browsing Pinterest boards, exploring re
 - **Three-column desktop workspace**:
   - **Sidebar**: Cookie-based Pinterest session authentication, searchable boards list (`gpui-kit` `List`), and board pin counts.
   - **Resizable Feed Column**: Virtualized feed switching between **Board Pins** (`Пины доски`), **Board Recommendations** (`Рекомендации`), and **Global Keyword Search** (`BaseSearchResource` without requiring a board) with incremental pagination and cached previews.
-  - **Pin Details & Multi-Tab Viewer**: Open multiple pins in tabs, toggle original (`orig`) image loading, zoom (`50%`–`400%` via buttons, double-click, or `Cmd/Ctrl + Scroll`) and pan zoomed images by dragging.
+  - **Pin Details & Multi-Tab Viewer**: Open multiple pins in tabs, toggle original (`orig`) image loading, zoom (`50%`–`400%` via buttons, double-click, or mouse wheel / trackpad scroll) and pan zoomed images by dragging.
 - **Smart Pin Recommendations**:
   - Multi-stage recommendation cascade (`RelatedPinFeedResource` -> `RelatedModulesResource` -> metadata `BaseSearchResource` fallback) displayed in a dynamic 2-column masonry-style `GridLayout` with source badges and pagination.
 - **Pin Actions & Publishing**:

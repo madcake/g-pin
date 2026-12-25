@@ -48,10 +48,29 @@ pub fn resolve_detail_image<T>(
 pub fn detail_image_status_label(status: DetailImageStatus, is_zoomed: bool) -> &'static str {
     match status {
         DetailImageStatus::LoadingOriginal => "Загрузка оригинала...",
-        _ if is_zoomed => "Зажмите ЛКМ для перетаскивания",
+        _ if is_zoomed => "Колёсико — масштаб, зажмите ЛКМ для перетаскивания",
         DetailImageStatus::Original => "Оригинал (orig)",
         DetailImageStatus::Preview => "Превью",
     }
+}
+
+pub fn zoom_delta_from_scroll(delta: ScrollDelta) -> Option<f32> {
+    let step = match delta {
+        ScrollDelta::Pixels(p) => {
+            let y = f32::from(p.y);
+            if y.abs() < 0.1 {
+                return None;
+            }
+            (y * 0.008).clamp(-0.25, 0.25)
+        }
+        ScrollDelta::Lines(l) => {
+            if l.y.abs() < f32::EPSILON {
+                return None;
+            }
+            (l.y * 0.15).clamp(-0.5, 0.5)
+        }
+    };
+    Some(step)
 }
 
 pub fn render_zoom_viewer(
@@ -198,18 +217,11 @@ pub fn render_zoom_viewer(
                         },
                     )
                     .on_scroll(move |event: &ScrollEvent, _, cx| {
-                        if event.modifiers.platform || event.modifiers.control {
+                        if let Some(step) = zoom_delta_from_scroll(event.delta) {
                             cx.stop_propagation();
-                            let delta_y = match event.delta {
-                                ScrollDelta::Pixels(p) => f32::from(p.y),
-                                ScrollDelta::Lines(l) => l.y * 20.0,
-                            };
-                            if delta_y != 0.0 {
-                                let step = if delta_y > 0.0 { 0.25 } else { -0.25 };
-                                _ = weak_scroll.update(cx, |state, cx| {
-                                    state.adjust_active_tab_zoom(step, None, cx);
-                                });
-                            }
+                            _ = weak_scroll.update(cx, |state, cx| {
+                                state.adjust_active_tab_zoom(step, None, cx);
+                            });
                         }
                     })
                     .child(viewport),
