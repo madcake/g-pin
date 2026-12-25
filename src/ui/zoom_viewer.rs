@@ -1,5 +1,6 @@
 use crate::models::OpenPinTab;
 use crate::state::PinterestApp;
+use crate::ui::dock_panels::editor_base_image_width;
 use gpui_kit::component::button::*;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
@@ -55,8 +56,9 @@ pub fn detail_image_status_label(status: DetailImageStatus, is_zoomed: bool) -> 
 
 pub fn render_zoom_viewer(
     tab: &OpenPinTab,
+    app_entity: &Entity<PinterestApp>,
     window: &mut Window,
-    cx: &mut Context<PinterestApp>,
+    cx: &mut App,
 ) -> impl IntoElement {
     let orig_asset = tab.orig_path.as_ref().and_then(|path| {
         window
@@ -81,15 +83,29 @@ pub fn render_zoom_viewer(
     let zoom = tab.zoom;
     let is_zoomed = zoom > 1.01;
     let is_dragging = tab.drag_anchor.is_some();
-    let target_width = px(620.0 * zoom);
-    // В обычном режиме (not is_zoomed) задаём img(source).w_full().max_h(px(680.0))
+    let viewport_w = app_entity
+        .read(cx)
+        .editor_viewport_size
+        .map(|(w, _)| w);
+    let target_width = px(editor_base_image_width(viewport_w) * zoom);
     let zoom_percent = format!("{}%", (zoom * 100.0).round() as i32);
     let detail_img_id = SharedString::from(format!("detail-pin-img-{}", tab.pin.id));
     let status_label = detail_image_status_label(resolved.status, is_zoomed);
 
+    let weak_measure = app_entity.downgrade();
+    let weak_down = app_entity.downgrade();
+    let weak_move = app_entity.downgrade();
+    let weak_up = app_entity.downgrade();
+    let weak_scroll = app_entity.downgrade();
+    let weak_zoom_out = app_entity.downgrade();
+    let weak_zoom_reset = app_entity.downgrade();
+    let weak_zoom_in = app_entity.downgrade();
+    let weak_zoom_200 = app_entity.downgrade();
+
     div()
         .v_flex()
-        .w_full()
+        .size_full()
+        .min_h_0()
         .gap_2()
         .when_some(resolved.image, |col, render_image| {
             let image_el = if is_zoomed {
@@ -104,18 +120,15 @@ pub fn render_zoom_viewer(
             } else {
                 img(ImageSource::Render(render_image))
                     .id(detail_img_id)
-                    .w_full()
-                    .max_h(px(680.0))
+                    .size_full()
                     .rounded_lg()
                     .object_fit(ObjectFit::Contain)
             };
 
-
             let viewport = if is_zoomed {
                 div()
                     .id("zoomed-image-viewport")
-                    .w_full()
-                    .h(px(540.0))
+                    .size_full()
                     .overflow_hidden()
                     .rounded_lg()
                     .border_1()
@@ -126,8 +139,9 @@ pub fn render_zoom_viewer(
             } else {
                 div()
                     .id("normal-image-viewport")
-                    .w_full()
+                    .size_full()
                     .flex()
+                    .items_center()
                     .justify_center()
                     .child(image_el)
                     .into_any_element()
@@ -136,7 +150,18 @@ pub fn render_zoom_viewer(
             col.child(
                 div()
                     .id("image-zoom-gesture-area")
+                    .flex_1()
                     .w_full()
+                    .min_h_0()
+                    .on_prepaint(move |bounds, _, cx| {
+                        let w = f32::from(bounds.size.width);
+                        let h = f32::from(bounds.size.height);
+                        if w > 0.0 && h > 0.0 {
+                            _ = weak_measure.update(cx, |state, _| {
+                                state.editor_viewport_size = Some((w, h));
+                            });
+                        }
+                    })
                     .cursor(if is_dragging {
                         CursorStyle::ClosedHand
                     } else if is_zoomed {
@@ -146,27 +171,33 @@ pub fn render_zoom_viewer(
                     })
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |state, event: &MouseDownEvent, _, cx| {
-                            if event.click_count == 2 {
-                                let next = if zoom > 1.05 { 1.0 } else { 2.0 };
-                                state.adjust_active_tab_zoom(0.0, Some(next), cx);
-                            } else if zoom > 1.01 {
-                                state.start_image_pan(event.position, cx);
-                            }
-                        }),
+                        move |event: &MouseDownEvent, _, cx| {
+                            _ = weak_down.update(cx, |state, cx| {
+                                if event.click_count == 2 {
+                                    let next = if zoom > 1.05 { 1.0 } else { 2.0 };
+                                    state.adjust_active_tab_zoom(0.0, Some(next), cx);
+                                } else if zoom > 1.01 {
+                                    state.start_image_pan(event.position, cx);
+                                }
+                            });
+                        },
                     )
-                    .on_mouse_move(cx.listener(|state, event: &MouseMoveEvent, _, cx| {
-                        if event.pressed_button == Some(MouseButton::Left) {
-                            state.update_image_pan(event.position, cx);
-                        } else {
-                            state.end_image_pan(cx);
-                        }
-                    }))
+                    .on_mouse_move(move |event: &MouseMoveEvent, _, cx| {
+                        _ = weak_move.update(cx, |state, cx| {
+                            if event.pressed_button == Some(MouseButton::Left) {
+                                state.update_image_pan(event.position, cx);
+                            } else {
+                                state.end_image_pan(cx);
+                            }
+                        });
+                    })
                     .on_mouse_up(
                         MouseButton::Left,
-                        cx.listener(|state, _, _, cx| state.end_image_pan(cx)),
+                        move |_, _, cx| {
+                            _ = weak_up.update(cx, |state, cx| state.end_image_pan(cx));
+                        },
                     )
-                    .on_scroll(cx.listener(|state, event: &ScrollEvent, _, cx| {
+                    .on_scroll(move |event: &ScrollEvent, _, cx| {
                         if event.modifiers.platform || event.modifiers.control {
                             cx.stop_propagation();
                             let delta_y = match event.delta {
@@ -175,16 +206,19 @@ pub fn render_zoom_viewer(
                             };
                             if delta_y != 0.0 {
                                 let step = if delta_y > 0.0 { 0.25 } else { -0.25 };
-                                state.adjust_active_tab_zoom(step, None, cx);
+                                _ = weak_scroll.update(cx, |state, cx| {
+                                    state.adjust_active_tab_zoom(step, None, cx);
+                                });
                             }
                         }
-                    }))
+                    })
                     .child(viewport),
             )
         })
         // Строка статуса качества и кнопки масштаба
         .child(
             div()
+                .flex_none()
                 .h_flex()
                 .items_center()
                 .justify_between()
@@ -204,37 +238,45 @@ pub fn render_zoom_viewer(
                                 .outline()
                                 .xsmall()
                                 .label("−")
-                                .on_click(cx.listener(|state, _, _, cx| {
-                                    state.adjust_active_tab_zoom(-0.25, None, cx);
-                                })),
+                                .on_click(move |_, _, cx| {
+                                    _ = weak_zoom_out.update(cx, |state, cx| {
+                                        state.adjust_active_tab_zoom(-0.25, None, cx);
+                                    });
+                                }),
                         )
                         .child(
                             Button::new("btn-zoom-reset")
                                 .ghost()
                                 .xsmall()
                                 .label(zoom_percent)
-                                .on_click(cx.listener(|state, _, _, cx| {
-                                    state.adjust_active_tab_zoom(0.0, Some(1.0), cx);
-                                })),
+                                .on_click(move |_, _, cx| {
+                                    _ = weak_zoom_reset.update(cx, |state, cx| {
+                                        state.adjust_active_tab_zoom(0.0, Some(1.0), cx);
+                                    });
+                                }),
                         )
                         .child(
                             Button::new("btn-zoom-in")
                                 .outline()
                                 .xsmall()
                                 .label("+")
-                                .on_click(cx.listener(|state, _, _, cx| {
-                                    state.adjust_active_tab_zoom(0.25, None, cx);
-                                })),
+                                .on_click(move |_, _, cx| {
+                                    _ = weak_zoom_in.update(cx, |state, cx| {
+                                        state.adjust_active_tab_zoom(0.25, None, cx);
+                                    });
+                                }),
                         )
                         .child(
                             Button::new("btn-zoom-200")
                                 .outline()
                                 .xsmall()
                                 .label("200%")
-                                .on_click(cx.listener(move |state, _, _, cx| {
+                                .on_click(move |_, _, cx| {
                                     let target = if zoom >= 1.95 { 1.0 } else { 2.0 };
-                                    state.adjust_active_tab_zoom(0.0, Some(target), cx);
-                                })),
+                                    _ = weak_zoom_200.update(cx, |state, cx| {
+                                        state.adjust_active_tab_zoom(0.0, Some(target), cx);
+                                    });
+                                }),
                         ),
                 ),
         )

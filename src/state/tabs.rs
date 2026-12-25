@@ -1,7 +1,7 @@
 use super::PinterestApp;
 use crate::cache::CacheBucket;
 use crate::models::{OpenPinTab, PinData, PinRecsSource};
-use crate::ui::recs_grid::{RECS_GRID_COLS, build_recs_grid_areas};
+use crate::ui::recs_grid::{RECS_GRID_COLS, build_recs_grid_areas_for_panel_width};
 use gpui_kit::component::grid_layout::GridLayoutState;
 use gpui_kit::{AppContext as _, Context, Pixels, Point};
 use std::future::Future;
@@ -129,25 +129,45 @@ pub fn compute_next_zoom(current_zoom: f32, delta: f32, reset_to: Option<f32>) -
     }
 }
 
+pub fn compute_clamped_pan_in_viewport(
+    zoom: f32,
+    image_size: Option<(u32, u32)>,
+    pan_x: f32,
+    pan_y: f32,
+    viewport_width: f32,
+    viewport_height: f32,
+    base_image_width: f32,
+) -> (f32, f32) {
+    if zoom <= 1.01 {
+        return (0.0, 0.0);
+    }
+    let rendered_w = base_image_width * zoom;
+    let rendered_h = match image_size {
+        Some((w, h)) if w > 0 => rendered_w * (h as f32 / w as f32),
+        _ => rendered_w * 1.4,
+    };
+
+    let min_x = (viewport_width - rendered_w).min(0.0);
+    let min_y = (viewport_height - rendered_h).min(0.0);
+
+    (pan_x.clamp(min_x, 0.0), pan_y.clamp(min_y, 0.0))
+}
+
 pub fn compute_clamped_pan(
     zoom: f32,
     image_size: Option<(u32, u32)>,
     pan_x: f32,
     pan_y: f32,
 ) -> (f32, f32) {
-    if zoom <= 1.01 {
-        return (0.0, 0.0);
-    }
-    let rendered_w = BASE_IMAGE_WIDTH * zoom;
-    let rendered_h = match image_size {
-        Some((w, h)) if w > 0 => rendered_w * (h as f32 / w as f32),
-        _ => rendered_w * 1.4,
-    };
-
-    let min_x = (VIEWPORT_WIDTH - rendered_w).min(0.0);
-    let min_y = (VIEWPORT_HEIGHT - rendered_h).min(0.0);
-
-    (pan_x.clamp(min_x, 0.0), pan_y.clamp(min_y, 0.0))
+    compute_clamped_pan_in_viewport(
+        zoom,
+        image_size,
+        pan_x,
+        pan_y,
+        VIEWPORT_WIDTH,
+        VIEWPORT_HEIGHT,
+        BASE_IMAGE_WIDTH,
+    )
 }
 
 pub fn next_active_tab_after_close(tab_count_after_remove: usize, closed_idx: usize) -> Option<usize> {
@@ -323,7 +343,10 @@ impl PinterestApp {
                                 t.rec_bookmark = bm;
                                 t.rec_source = source;
                                 t.recs_error = None;
-                                let areas = build_recs_grid_areas(&t.recommendations);
+                                let areas = build_recs_grid_areas_for_panel_width(
+                                &t.recommendations,
+                                state.recs_panel_width,
+                            );
                                 t.recs_grid_state.update(cx, |grid, cx| {
                                     grid.set_areas(areas, cx);
                                 });
@@ -509,7 +532,10 @@ impl PinterestApp {
                             t.rec_bookmark = bm;
                             t.rec_source = source;
                             t.recs_error = None;
-                            let areas = build_recs_grid_areas(&t.recommendations);
+                            let areas = build_recs_grid_areas_for_panel_width(
+                                &t.recommendations,
+                                state.recs_panel_width,
+                            );
                             t.recs_grid_state.update(cx, |grid, cx| {
                                 grid.set_areas(areas, cx);
                             });
@@ -574,7 +600,10 @@ impl PinterestApp {
                             t.rec_bookmark = bm;
                             t.rec_source = source;
                             t.recs_error = None;
-                            let areas = build_recs_grid_areas(&t.recommendations);
+                            let areas = build_recs_grid_areas_for_panel_width(
+                                &t.recommendations,
+                                state.recs_panel_width,
+                            );
                             t.recs_grid_state.update(cx, |grid, cx| {
                                 grid.set_areas(areas, cx);
                             });
@@ -634,7 +663,10 @@ impl PinterestApp {
                         Ok(Ok((items, next_bm))) => {
                             append_unique_recommendations(&mut t.recommendations, items, &pin_id);
                             t.rec_bookmark = next_bm;
-                            let areas = build_recs_grid_areas(&t.recommendations);
+                            let areas = build_recs_grid_areas_for_panel_width(
+                                &t.recommendations,
+                                state.recs_panel_width,
+                            );
                             t.recs_grid_state.update(cx, |grid, cx| {
                                 grid.set_areas(areas, cx);
                             });
@@ -662,6 +694,7 @@ impl PinterestApp {
         let Some(idx) = self.active_tab_idx else {
             return;
         };
+        let viewport = self.editor_viewport_size;
         let Some(tab) = self.open_tabs.get_mut(idx) else {
             return;
         };
@@ -673,7 +706,7 @@ impl PinterestApp {
             tab.pan_y = 0.0;
             tab.drag_anchor = None;
         } else {
-            clamp_tab_pan(tab);
+            clamp_tab_pan(tab, viewport);
         }
         cx.notify();
     }
@@ -689,11 +722,12 @@ impl PinterestApp {
 
     pub fn update_image_pan(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(idx) = self.active_tab_idx else { return };
+        let viewport = self.editor_viewport_size;
         let Some(tab) = self.open_tabs.get_mut(idx) else { return };
         if let Some((anchor_x, anchor_y)) = tab.drag_anchor {
             tab.pan_x = f32::from(pos.x) - anchor_x;
             tab.pan_y = f32::from(pos.y) - anchor_y;
-            clamp_tab_pan(tab);
+            clamp_tab_pan(tab, viewport);
             cx.notify();
         }
     }
@@ -715,6 +749,25 @@ impl PinterestApp {
         self.active_tab_idx = next_active_tab_after_close(self.open_tabs.len(), idx);
         self.persist_state();
         self.load_active_tab_if_needed(cx);
+        cx.notify();
+    }
+
+    pub fn update_recs_panel_width(&mut self, measured_width: f32, cx: &mut Context<Self>) {
+        if measured_width <= 120.0 || (self.recs_panel_width - measured_width).abs() <= 4.0 {
+            return;
+        }
+        self.recs_panel_width = measured_width;
+        for tab in &self.open_tabs {
+            if !tab.recommendations.is_empty() {
+                let areas = build_recs_grid_areas_for_panel_width(
+                    &tab.recommendations,
+                    measured_width,
+                );
+                tab.recs_grid_state.update(cx, |grid, cx| {
+                    grid.set_areas(areas, cx);
+                });
+            }
+        }
         cx.notify();
     }
 
@@ -774,8 +827,22 @@ impl PinterestApp {
     }
 }
 
-fn clamp_tab_pan(tab: &mut OpenPinTab) {
-    let (pan_x, pan_y) = compute_clamped_pan(tab.zoom, tab.image_size, tab.pan_x, tab.pan_y);
+fn clamp_tab_pan(tab: &mut OpenPinTab, viewport: Option<(f32, f32)>) {
+    let (pan_x, pan_y) = match viewport {
+        Some((vw, vh)) if vw > 0.0 && vh > 0.0 => {
+            let base_w = (vw * 0.92).max(BASE_IMAGE_WIDTH);
+            compute_clamped_pan_in_viewport(
+                tab.zoom,
+                tab.image_size,
+                tab.pan_x,
+                tab.pan_y,
+                vw,
+                vh,
+                base_w,
+            )
+        }
+        _ => compute_clamped_pan(tab.zoom, tab.image_size, tab.pan_x, tab.pan_y),
+    };
     tab.pan_x = pan_x;
     tab.pan_y = pan_y;
 }

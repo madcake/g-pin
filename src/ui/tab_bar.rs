@@ -4,8 +4,13 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-pub fn render_tab_bar(app: &PinterestApp, cx: &mut Context<PinterestApp>) -> impl IntoElement {
+pub fn render_tab_bar(
+    app: &PinterestApp,
+    app_entity: &Entity<PinterestApp>,
+    cx: &App,
+) -> impl IntoElement {
     let active_idx = app.active_tab_idx.unwrap_or(0);
+    let weak_tabs = app_entity.downgrade();
 
     div()
         .id("open-pins-tabs-scroll")
@@ -22,6 +27,9 @@ pub fn render_tab_bar(app: &PinterestApp, cx: &mut Context<PinterestApp>) -> imp
             let is_active = idx == active_idx;
             let thumb = tab.preview_path.clone().or_else(|| tab.orig_path.clone());
             let short_title: String = tab.pin.display_title(true).chars().take(16).collect();
+            let weak_select = weak_tabs.clone();
+            let weak_middle = weak_tabs.clone();
+            let weak_close = weak_tabs.clone();
 
             div()
                 .h_flex()
@@ -45,14 +53,18 @@ pub fn render_tab_bar(app: &PinterestApp, cx: &mut Context<PinterestApp>) -> imp
                 // ЛКМ — переключение вкладки
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |state, _, _, cx| {
-                        state.set_active_tab(idx, cx);
-                    }),
+                    move |_, _, cx| {
+                        _ = weak_select.update(cx, |state, cx| {
+                            state.set_active_tab(idx, cx);
+                        });
+                    },
                 )
                 // СКМ (колёсико) — закрытие вкладки
                 .on_mouse_down(
                     MouseButton::Middle,
-                    cx.listener(move |state, _, _, cx| state.close_tab(idx, cx)),
+                    move |_, _, cx| {
+                        _ = weak_middle.update(cx, |state, cx| state.close_tab(idx, cx));
+                    },
                 )
                 .when_some(thumb, |el, path| {
                     el.child(
@@ -78,10 +90,10 @@ pub fn render_tab_bar(app: &PinterestApp, cx: &mut Context<PinterestApp>) -> imp
                         .ghost()
                         .xsmall()
                         .icon(IconName::Close)
-                        .on_click(cx.listener(move |state, _, _, cx| {
+                        .on_click(move |_, _, cx| {
                             cx.stop_propagation();
-                            state.close_tab(idx, cx);
-                        })),
+                            _ = weak_close.update(cx, |state, cx| state.close_tab(idx, cx));
+                        }),
                 )
         }))
 }

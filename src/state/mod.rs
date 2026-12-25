@@ -8,13 +8,18 @@ use crate::cache::AppCache;
 use crate::models::{Board, FeedType, OpenPinTab, SavedAppState};
 use crate::ui::add_pin_modal::AddPinForm;
 use crate::ui::boards_list::BoardsListDelegate;
+use crate::ui::dock_panels::{
+    DEFAULT_FEED_PANEL_WIDTH, DEFAULT_RIGHT_DOCK_WIDTH, build_workspace_dock,
+};
 use crate::ui::feed_delegate::FeedItemEntry;
+use gpui_kit::component::dock::{DockArea, DockSkin};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::list::{ListEvent, ListState};
 use gpui_kit::component::select::{SelectItem, SelectState};
 use gpui_kit::component::VirtualListScrollHandle;
 use gpui_kit::*;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 actions!(
     pinterest_viewer,
@@ -79,7 +84,11 @@ pub struct PinterestApp {
     pub boards_list: Entity<ListState<BoardsListDelegate>>,
     _boards_list_subscription: Subscription,
 
-    // Колонка 2: Лента пинов и поиск
+    // Разметка Dock (5 панелей)
+    pub dock_area: Entity<DockArea>,
+    pub _dock_skin: Rc<DockSkin>,
+
+    // Левая панель: Лента пинов и поиск
     pub status_text: String,
     pub feed_type: FeedType,
     pub board_feed_type: FeedType,
@@ -94,10 +103,11 @@ pub struct PinterestApp {
     pub cache_offset: usize,
     pub has_more: bool,
     pub feed_scroll_handle: VirtualListScrollHandle,
-
-    // Колонка 3: Детали пина (занимает всю оставшуюся ширину + ресайз)
     pub col2_width: f32,
-    pub is_resizing_details: bool,
+
+    // Центральный редактор + нижняя панель деталей + правая панель рекомендаций
+    pub editor_viewport_size: Option<(f32, f32)>,
+    pub recs_panel_width: f32,
     pub repin_board_select: Entity<SelectState<Vec<BoardSelectItem>>>,
     pub repinning_pin_id: Option<String>,
     pub repin_feedback: Option<RepinFeedback>,
@@ -186,7 +196,8 @@ impl PinterestApp {
             .detach();
         });
         let add_form = AddPinForm::new(window, cx);
-        let col2_width: f32 = 400.0;
+        let col2_width: f32 = DEFAULT_FEED_PANEL_WIDTH;
+        let (dock_area, dock_skin) = build_workspace_dock(cx.entity(), window, cx);
 
         let saved = cache.load_session();
         let has_saved = saved.is_some();
@@ -197,6 +208,8 @@ impl PinterestApp {
             client: None,
             rt,
             focus_handle: cx.focus_handle(),
+            dock_area,
+            _dock_skin: dock_skin,
             username_input: username_input.clone(),
             cookie_input: cookie_input.clone(),
             is_editing_auth: !has_saved,
@@ -219,7 +232,8 @@ impl PinterestApp {
             has_more: false,
             feed_scroll_handle: VirtualListScrollHandle::new(),
             col2_width,
-            is_resizing_details: false,
+            editor_viewport_size: None,
+            recs_panel_width: DEFAULT_RIGHT_DOCK_WIDTH,
             repin_board_select,
             repinning_pin_id: None,
             repin_feedback: None,

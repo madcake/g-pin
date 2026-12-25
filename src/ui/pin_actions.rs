@@ -12,9 +12,15 @@ pub fn can_delete_pin_in_details(app: &PinterestApp, tab: &OpenPinTab) -> bool {
 
 pub fn render_pin_actions_and_meta(
     app: &PinterestApp,
+    app_entity: &Entity<PinterestApp>,
     tab: &OpenPinTab,
-    cx: &mut Context<PinterestApp>,
+    cx: &App,
 ) -> impl IntoElement {
+    let weak_repin = app_entity.downgrade();
+    let weak_save = app_entity.downgrade();
+    let weak_req_del = app_entity.downgrade();
+    let weak_confirm_del = app_entity.downgrade();
+    let weak_cancel_del = app_entity.downgrade();
     let repin_pin_id = tab.pin.id.clone();
     let delete_pin_id = tab.pin.id.clone();
     let confirm_delete_pin_id = tab.pin.id.clone();
@@ -74,9 +80,12 @@ pub fn render_pin_actions_and_meta(
                         } else {
                             "Сохранить на доску"
                         })
-                        .on_click(cx.listener(move |state, _, _, cx| {
-                            state.repin_pin(repin_pin_id.clone(), cx);
-                        })),
+                        .on_click(move |_, _, cx| {
+                            let pin_id = repin_pin_id.clone();
+                            _ = weak_repin.update(cx, |state, cx| {
+                                state.repin_pin(pin_id.clone(), cx);
+                            });
+                        }),
                 ),
         )
         .when_some(repin_feedback, |col, fb| {
@@ -103,9 +112,13 @@ pub fn render_pin_actions_and_meta(
                         .small()
                         .icon(IconName::ArrowDown)
                         .label("Скачать оригинал")
-                        .on_click(cx.listener(move |state, _, _, cx| {
-                            state.save_pin_original(save_pin_id.clone(), display_img.clone(), cx);
-                        })),
+                        .on_click(move |_, _, cx| {
+                            let pin_id = save_pin_id.clone();
+                            let src = display_img.clone();
+                            _ = weak_save.update(cx, |state, cx| {
+                                state.save_pin_original(pin_id.clone(), src.clone(), cx);
+                            });
+                        }),
                 )
                 .child(
                     Button::new("btn-open-browser")
@@ -113,9 +126,9 @@ pub fn render_pin_actions_and_meta(
                         .small()
                         .icon(IconName::ExternalLink)
                         .label("В браузере")
-                        .on_click(cx.listener(move |_, _, _, cx| {
+                        .on_click(move |_, _, cx| {
                             cx.open_url(&open_pin_url);
-                        })),
+                        }),
                 )
                 .when(show_delete_btn && !is_confirming_delete, |row| {
                     row.child(
@@ -130,9 +143,12 @@ pub fn render_pin_actions_and_meta(
                             } else {
                                 "Удалить с доски"
                             })
-                            .on_click(cx.listener(move |state, _, _, cx| {
-                                state.request_delete_pin_confirmation(delete_pin_id.clone(), cx);
-                            })),
+                            .on_click(move |_, _, cx| {
+                                let pin_id = delete_pin_id.clone();
+                                _ = weak_req_del.update(cx, |state, cx| {
+                                    state.request_delete_pin_confirmation(pin_id.clone(), cx);
+                                });
+                            }),
                     )
                 }),
         )
@@ -163,9 +179,12 @@ pub fn render_pin_actions_and_meta(
                             .loading(is_deleting)
                             .disabled(any_deleting)
                             .label("Удалить")
-                            .on_click(cx.listener(move |state, _, _, cx| {
-                                state.delete_pin_from_board(confirm_delete_pin_id.clone(), cx);
-                            })),
+                            .on_click(move |_, _, cx| {
+                                let pin_id = confirm_delete_pin_id.clone();
+                                _ = weak_confirm_del.update(cx, |state, cx| {
+                                    state.delete_pin_from_board(pin_id.clone(), cx);
+                                });
+                            }),
                     )
                     .child(
                         Button::new(cancel_delete_btn_id)
@@ -173,9 +192,11 @@ pub fn render_pin_actions_and_meta(
                             .xsmall()
                             .disabled(any_deleting)
                             .label("Отмена")
-                            .on_click(cx.listener(|state, _, _, cx| {
-                                state.cancel_delete_pin(cx);
-                            })),
+                            .on_click(move |_, _, cx| {
+                                _ = weak_cancel_del.update(cx, |state, cx| {
+                                    state.cancel_delete_pin(cx);
+                                });
+                            }),
                     ),
             )
         })

@@ -1,11 +1,11 @@
 pub mod add_pin_modal;
 pub mod app_view;
 pub mod boards_list;
-pub mod details_view;
+pub mod dock_panels;
 pub mod feed;
+pub mod feed_delegate;
 pub mod pin_actions;
 pub mod recs_grid;
 pub mod sidebar;
 pub mod tab_bar;
 pub mod zoom_viewer;
-pub mod feed_delegate;
