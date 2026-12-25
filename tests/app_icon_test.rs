@@ -86,23 +86,26 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
         "windows-latest",
         "types: [closed]",
         "github.event.pull_request.merged == true",
-        "contents: write",
         "actions/checkout@v6",
-        "actions/upload-artifact@v7",
-        "actions/download-artifact@v7",
         "Swatinem/rust-cache@v2",
+        "cargo check --locked",
+        "cargo clippy --locked",
         "cargo test --locked",
-        "aarch64-apple-darwin",
-        "x86_64-apple-darwin",
-        "x86_64-pc-windows-msvc",
-        "Grab Pinterest.app",
-        "grab-pinterest.exe",
-        "SHA256SUMS.txt",
-        "gh release create",
     ] {
         assert!(
             pr_merge_workflow.contains(required),
             "PR merge workflow must contain {required}"
+        );
+    }
+    for forbidden in [
+        "cargo build --release",
+        "upload-artifact",
+        "gh release create",
+        "SHA256SUMS.txt",
+    ] {
+        assert!(
+            !pr_merge_workflow.contains(forbidden),
+            "PR merge workflow must only run tests and not build/publish releases ({forbidden})"
         );
     }
 
@@ -112,6 +115,8 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
         "macos-15",
         "windows-latest",
         "tags: [\"v*\"]",
+        "types: [closed]",
+        "github.event.pull_request.merged == true",
         "contents: write",
         "actions/checkout@v6",
         "actions/upload-artifact@v7",
@@ -120,10 +125,13 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
         "aarch64-apple-darwin",
         "x86_64-apple-darwin",
         "x86_64-pc-windows-msvc",
+        "Grab Pinterest.app",
+        "grab-pinterest.exe",
         "grab-pinterest-macos-",
         "grab-pinterest-windows-x86_64.zip",
         "SHA256SUMS.txt",
         "gh release create",
+        "--prerelease",
     ] {
         assert!(
             release_workflow.contains(required),

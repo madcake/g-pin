@@ -67,8 +67,8 @@ cargo test
 ```text
 ├── .github/workflows/
 │   ├── ci.yml                 # PR & commit CI (check, clippy, test on macOS & Windows)
-│   ├── pr-merge.yml           # Post-merge PR verification, release builds & prerelease publish
-│   └── release.yml            # Tag/manual release workflow (builds + SHA256SUMS + GitHub Release)
+│   ├── pr-merge.yml           # Post-merge PR verification (check, clippy, test only)
+│   └── release.yml            # Release builds + SHA256SUMS + GitHub Release (tags, PR merge, manual)
 ├── assets/                    # App icons (.png, .icns, .ico), Info.plist, Windows .rc
 ├── build.rs                   # Embeds Windows application icon resource
 ├── src/
@@ -86,6 +86,6 @@ cargo test
 
 Every push and pull request runs `cargo check`, `cargo clippy -- -D warnings`, and `cargo test` on `macos-15` and `windows-latest`.
 
-Release archives (`grab-pinterest-macos-arm64.zip`, `grab-pinterest-macos-x86_64.zip`, `grab-pinterest-windows-x86_64.zip`, plus `SHA256SUMS.txt`) are built and published automatically in two places:
-- **PR Merge (`pr-merge.yml`)**: Merging a pull request into `main`/`master` publishes a prerelease (`pr-<number>`) with checksums and posts the release link to the PR.
-- **Release (`release.yml`)**: Pushing a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) or triggering the **Release** workflow manually creates a GitHub Release.
+Release archives (`grab-pinterest-macos-arm64.zip`, `grab-pinterest-macos-x86_64.zip`, `grab-pinterest-windows-x86_64.zip`, plus `SHA256SUMS.txt`) are built and published in **Release (`release.yml`)**:
+- **PR Merge (`pr-merge.yml`)**: Merging a pull request into `main`/`master` runs only tests and lint checks (`cargo check`, `cargo clippy`, `cargo test`), without building release binaries.
+- **Release (`release.yml`)**: Triggered by merging a pull request into `main`/`master` (publishes prerelease `pr-<number>` with checksums and posts the release link to the PR), pushing a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`), or running the **Release** workflow manually.
