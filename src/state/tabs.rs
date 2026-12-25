@@ -1,7 +1,7 @@
 use super::PinterestApp;
 use crate::cache::CacheBucket;
 use crate::models::{OpenPinTab, PinData, PinRecsSource};
-use crate::ui::recs_grid::{RECS_GRID_COLS, build_recs_grid_areas};
+use crate::ui::recs_grid::{RECS_GRID_COLS, build_recs_grid_areas_for_panel_width};
 use gpui_kit::component::grid_layout::GridLayoutState;
 use gpui_kit::{AppContext as _, Context, Pixels, Point};
 use std::future::Future;
@@ -70,6 +70,136 @@ pub fn prepare_pin_save_prompt_args(pin_id: &str, src: &Path) -> (PathBuf, Strin
     prepare_pin_save_prompt_args_with_dir(pin_id, src, None)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabOpenMode {
+    /// Одиночный клик / навигация: обновляет текущий preview-таб (не плодит вкладки)
+    Preview,
+    /// Двойной щелчок по пину: создаёт новую закреплённую вкладку
+    NewPinnedTab,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenTabAction {
+    /// Заменить содержимое существующего preview-таба по индексу
+    ReplacePreviewAt(usize),
+    /// Создать новую вкладку в конце списка
+    AppendNew { is_preview: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TabMetaState {
+    pub is_preview: bool,
+}
+
+pub fn tab_open_mode_for_click_count(click_count: usize) -> TabOpenMode {
+    if click_count >= 2 {
+        TabOpenMode::NewPinnedTab
+    } else {
+        TabOpenMode::Preview
+    }
+}
+
+/// Определяет, куда должен быть открыт пин:
+/// - При `Preview`: если уже есть открытый закреплённый таб с таким же пином, он активируется;
+///   иначе, если есть текущий `preview`-таб, заменяет его; иначе создаёт новый `preview`-таб.
+/// - При `NewPinnedTab` (двойной щелчок по пину): всегда создаёт новую закреплённую вкладку.
+pub fn resolve_tab_open_action(
+    tabs: &[TabMetaState],
+    mode: TabOpenMode,
+) -> OpenTabAction {
+    match mode {
+        TabOpenMode::NewPinnedTab => OpenTabAction::AppendNew { is_preview: false },
+        TabOpenMode::Preview => {
+            if let Some(preview_idx) = tabs.iter().position(|t| t.is_preview) {
+                OpenTabAction::ReplacePreviewAt(preview_idx)
+            } else {
+                OpenTabAction::AppendNew { is_preview: true }
+            }
+        }
+    }
+}
+
+/// Чистая модель списка вкладок (без GPUI `Entity`), применяющая те же правила,
+/// что и `PinterestApp::open_pin_with_mode` / `duplicate_tab` / `pin_tab` / `reorder_tabs`.
+pub fn apply_open_pin_preview_or_new<T>(
+    tabs: &mut Vec<(String, bool, T)>,
+    active_idx: Option<usize>,
+    pin_id: &str,
+    mode: TabOpenMode,
+    make_item: impl FnOnce(bool) -> T,
+) -> Option<usize> {
+    if mode == TabOpenMode::Preview {
+        if let Some(pos) = tabs
+            .iter()
+            .position(|(id, is_preview, _)| !*is_preview && id == pin_id)
+        {
+            let _ = active_idx;
+            return Some(pos);
+        }
+    }
+    let metas: Vec<TabMetaState> = tabs
+        .iter()
+        .map(|(_, is_preview, _)| TabMetaState {
+            is_preview: *is_preview,
+        })
+        .collect();
+    match resolve_tab_open_action(&metas, mode) {
+        OpenTabAction::ReplacePreviewAt(idx) => {
+            tabs[idx] = (pin_id.to_string(), true, make_item(true));
+            Some(idx)
+        }
+        OpenTabAction::AppendNew { is_preview } => {
+            tabs.push((pin_id.to_string(), is_preview, make_item(is_preview)));
+            Some(tabs.len() - 1)
+        }
+    }
+}
+
+/// Перемещает элемент с позиции `from` в позицию `to` и возвращает новый активный индекс.
+pub fn reorder_tabs_vec<T>(items: &mut Vec<T>, active_idx: Option<usize>, from: usize, to: usize) -> Option<usize> {
+    if from >= items.len() || to >= items.len() || from == to {
+        return active_idx;
+    }
+    let moved = items.remove(from);
+    items.insert(to, moved);
+
+    active_idx.map(|cur| {
+        if cur == from {
+            to
+        } else if from < cur && cur <= to {
+            cur - 1
+        } else if to <= cur && cur < from {
+            cur + 1
+        } else {
+            cur
+        }
+    })
+}
+
+/// Возвращает новый активный индекс после закрытия всех вкладок, кроме `keep_idx`.
+pub fn retain_only_tab_idx<T>(items: &mut Vec<T>, keep_idx: usize) -> Option<usize> {
+    if keep_idx >= items.len() {
+        return None;
+    }
+    let kept = items.remove(keep_idx);
+    items.clear();
+    items.push(kept);
+    Some(0)
+}
+
+/// Возвращает новый активный индекс после закрытия всех вкладок справа от `pivot_idx`.
+pub fn close_tabs_to_right_vec<T>(
+    items: &mut Vec<T>,
+    active_idx: Option<usize>,
+    pivot_idx: usize,
+) -> Option<usize> {
+    if items.is_empty() || pivot_idx >= items.len() {
+        return active_idx;
+    }
+    items.truncate(pivot_idx + 1);
+    active_idx.map(|cur| cur.min(items.len() - 1))
+}
+
 pub fn resolve_active_tab_index(open_tabs: &[OpenPinTab], active_pin_id: Option<&str>) -> Option<usize> {
     if open_tabs.is_empty() {
         return None;
@@ -129,25 +259,45 @@ pub fn compute_next_zoom(current_zoom: f32, delta: f32, reset_to: Option<f32>) -
     }
 }
 
+pub fn compute_clamped_pan_in_viewport(
+    zoom: f32,
+    image_size: Option<(u32, u32)>,
+    pan_x: f32,
+    pan_y: f32,
+    viewport_width: f32,
+    viewport_height: f32,
+    base_image_width: f32,
+) -> (f32, f32) {
+    if zoom <= 1.01 {
+        return (0.0, 0.0);
+    }
+    let rendered_w = base_image_width * zoom;
+    let rendered_h = match image_size {
+        Some((w, h)) if w > 0 => rendered_w * (h as f32 / w as f32),
+        _ => rendered_w * 1.4,
+    };
+
+    let min_x = (viewport_width - rendered_w).min(0.0);
+    let min_y = (viewport_height - rendered_h).min(0.0);
+
+    (pan_x.clamp(min_x, 0.0), pan_y.clamp(min_y, 0.0))
+}
+
 pub fn compute_clamped_pan(
     zoom: f32,
     image_size: Option<(u32, u32)>,
     pan_x: f32,
     pan_y: f32,
 ) -> (f32, f32) {
-    if zoom <= 1.01 {
-        return (0.0, 0.0);
-    }
-    let rendered_w = BASE_IMAGE_WIDTH * zoom;
-    let rendered_h = match image_size {
-        Some((w, h)) if w > 0 => rendered_w * (h as f32 / w as f32),
-        _ => rendered_w * 1.4,
-    };
-
-    let min_x = (VIEWPORT_WIDTH - rendered_w).min(0.0);
-    let min_y = (VIEWPORT_HEIGHT - rendered_h).min(0.0);
-
-    (pan_x.clamp(min_x, 0.0), pan_y.clamp(min_y, 0.0))
+    compute_clamped_pan_in_viewport(
+        zoom,
+        image_size,
+        pan_x,
+        pan_y,
+        VIEWPORT_WIDTH,
+        VIEWPORT_HEIGHT,
+        BASE_IMAGE_WIDTH,
+    )
 }
 
 pub fn next_active_tab_after_close(tab_count_after_remove: usize, closed_idx: usize) -> Option<usize> {
@@ -217,6 +367,7 @@ impl PinterestApp {
 
             self.open_tabs.push(OpenPinTab {
                 pin,
+                is_preview: false,
                 is_board_pin,
                 preview_path,
                 orig_path,
@@ -323,7 +474,10 @@ impl PinterestApp {
                                 t.rec_bookmark = bm;
                                 t.rec_source = source;
                                 t.recs_error = None;
-                                let areas = build_recs_grid_areas(&t.recommendations);
+                                let areas = build_recs_grid_areas_for_panel_width(
+                                &t.recommendations,
+                                state.recs_panel_width,
+                            );
                                 t.recs_grid_state.update(cx, |grid, cx| {
                                     grid.set_areas(areas, cx);
                                 });
@@ -357,6 +511,87 @@ impl PinterestApp {
         cx.notify();
     }
 
+    pub fn pin_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let Some(tab) = self.open_tabs.get_mut(idx) {
+            if tab.is_preview {
+                tab.is_preview = false;
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn duplicate_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let Some(src) = self.open_tabs.get(idx).cloned() else {
+            return;
+        };
+        let recs_grid_state = cx.new(|cx| {
+            let areas = build_recs_grid_areas_for_panel_width(
+                &src.recommendations,
+                self.recs_panel_width,
+            );
+            let mut grid = GridLayoutState::new(cx)
+                .cols(RECS_GRID_COLS)
+                .draggable(false)
+                .resizable(false);
+            grid.set_areas(areas, cx);
+            grid
+        });
+
+        let cloned_tab = OpenPinTab {
+            pin: src.pin.clone(),
+            is_preview: false,
+            is_board_pin: src.is_board_pin,
+            preview_path: src.preview_path.clone(),
+            orig_path: src.orig_path.clone(),
+            image_size: src.image_size,
+            is_loading_orig: src.is_loading_orig,
+            zoom: 1.0,
+            pan_x: 0.0,
+            pan_y: 0.0,
+            drag_anchor: None,
+            recommendations: src.recommendations.clone(),
+            recs_grid_state,
+            rec_bookmark: src.rec_bookmark.clone(),
+            rec_source: src.rec_source.clone(),
+            is_loading_recs: false,
+            recs_error: src.recs_error.clone(),
+        };
+
+        let insert_idx = (idx + 1).min(self.open_tabs.len());
+        self.open_tabs.insert(insert_idx, cloned_tab);
+        self.active_tab_idx = Some(insert_idx);
+        self.persist_state();
+        self.load_active_tab_if_needed(cx);
+        cx.notify();
+    }
+
+    pub fn reorder_tabs(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        let next_active = reorder_tabs_vec(&mut self.open_tabs, self.active_tab_idx, from, to);
+        self.active_tab_idx = next_active;
+        self.persist_state();
+        cx.notify();
+    }
+
+    pub fn close_other_tabs(&mut self, keep_idx: usize, cx: &mut Context<Self>) {
+        if keep_idx >= self.open_tabs.len() {
+            return;
+        }
+        self.active_tab_idx = retain_only_tab_idx(&mut self.open_tabs, keep_idx);
+        self.persist_state();
+        self.load_active_tab_if_needed(cx);
+        cx.notify();
+    }
+
+    pub fn close_tabs_to_right(&mut self, pivot_idx: usize, cx: &mut Context<Self>) {
+        if pivot_idx >= self.open_tabs.len() {
+            return;
+        }
+        self.active_tab_idx = close_tabs_to_right_vec(&mut self.open_tabs, self.active_tab_idx, pivot_idx);
+        self.persist_state();
+        self.load_active_tab_if_needed(cx);
+        cx.notify();
+    }
+
     pub fn close_all_tabs(&mut self, cx: &mut Context<Self>) {
         self.open_tabs.clear();
         self.active_tab_idx = None;
@@ -371,13 +606,41 @@ impl PinterestApp {
         is_board_pin: bool,
         cx: &mut Context<Self>,
     ) {
-        if let Some(pos) = self.open_tabs.iter().position(|t| t.pin.id == pin.id) {
-            if is_board_pin {
-                self.open_tabs[pos].is_board_pin = true;
+        self.open_pin_with_mode(pin, preview_path, is_board_pin, TabOpenMode::Preview, cx);
+    }
+
+    pub fn open_pin_with_mode(
+        &mut self,
+        pin: PinData,
+        preview_path: Option<PathBuf>,
+        is_board_pin: bool,
+        mode: TabOpenMode,
+        cx: &mut Context<Self>,
+    ) {
+        if mode == TabOpenMode::Preview {
+            // Если закреплённый таб с таким же пином уже открыт — переключаемся на него,
+            // не затирая отдельный preview-таб.
+            if let Some(pos) = self
+                .open_tabs
+                .iter()
+                .position(|t| !t.is_preview && t.pin.id == pin.id)
+            {
+                if is_board_pin {
+                    self.open_tabs[pos].is_board_pin = true;
+                }
+                self.set_active_tab(pos, cx);
+                return;
             }
-            self.set_active_tab(pos, cx);
-            return;
         }
+
+        let metas: Vec<TabMetaState> = self
+            .open_tabs
+            .iter()
+            .map(|t| TabMetaState {
+                is_preview: t.is_preview,
+            })
+            .collect();
+        let action = resolve_tab_open_action(&metas, mode);
 
         let orig_bucket = if is_board_pin {
             CacheBucket::BoardPins
@@ -421,30 +684,59 @@ impl PinterestApp {
                 .resizable(false)
         });
 
-        self.open_tabs.push(OpenPinTab {
-            pin: pin.clone(),
-            is_board_pin,
-            preview_path,
-            orig_path: initial_orig_path,
-            image_size: initial_size,
-            is_loading_orig: needs_orig_download,
-            zoom: 1.0,
-            pan_x: 0.0,
-            pan_y: 0.0,
-            drag_anchor: None,
-            recommendations: Vec::new(),
-            recs_grid_state,
-            rec_bookmark: None,
-            rec_source: PinRecsSource::RelatedPinFeed,
-            is_loading_recs: true,
-            recs_error: None,
-        });
-        self.active_tab_idx = Some(self.open_tabs.len() - 1);
+        let tab_idx = match action {
+            OpenTabAction::ReplacePreviewAt(replace_idx) => {
+                let new_tab = OpenPinTab {
+                    pin: pin.clone(),
+                    is_preview: true,
+                    is_board_pin,
+                    preview_path,
+                    orig_path: initial_orig_path,
+                    image_size: initial_size,
+                    is_loading_orig: needs_orig_download,
+                    zoom: 1.0,
+                    pan_x: 0.0,
+                    pan_y: 0.0,
+                    drag_anchor: None,
+                    recommendations: Vec::new(),
+                    recs_grid_state,
+                    rec_bookmark: None,
+                    rec_source: PinRecsSource::RelatedPinFeed,
+                    is_loading_recs: true,
+                    recs_error: None,
+                };
+                self.open_tabs[replace_idx] = new_tab;
+                replace_idx
+            }
+            OpenTabAction::AppendNew { is_preview } => {
+                self.open_tabs.push(OpenPinTab {
+                    pin: pin.clone(),
+                    is_preview,
+                    is_board_pin,
+                    preview_path,
+                    orig_path: initial_orig_path,
+                    image_size: initial_size,
+                    is_loading_orig: needs_orig_download,
+                    zoom: 1.0,
+                    pan_x: 0.0,
+                    pan_y: 0.0,
+                    drag_anchor: None,
+                    recommendations: Vec::new(),
+                    recs_grid_state,
+                    rec_bookmark: None,
+                    rec_source: PinRecsSource::RelatedPinFeed,
+                    is_loading_recs: true,
+                    recs_error: None,
+                });
+                self.open_tabs.len() - 1
+            }
+        };
+        self.active_tab_idx = Some(tab_idx);
         self.persist_state();
         cx.notify();
 
         let Some(client) = self.client.clone() else {
-            if let Some(tab) = self.open_tabs.last_mut() {
+            if let Some(tab) = self.open_tabs.get_mut(tab_idx) {
                 tab.is_loading_orig = false;
                 tab.is_loading_recs = false;
             }
@@ -474,7 +766,7 @@ impl PinterestApp {
                     .unwrap_or(None);
 
                 let _ = this.update(cx, |state, cx| {
-                    if let Some(t) = state.open_tabs.iter_mut().find(|t| t.pin.id == pin_id_orig) {
+                    if let Some(t) = state.open_tabs.get_mut(tab_idx).filter(|t| t.pin.id == pin_id_orig) {
                         if let Some((path, dims)) = orig_res {
                             t.orig_path = Some(path);
                             if dims.is_some() {
@@ -482,6 +774,16 @@ impl PinterestApp {
                             }
                         }
                         t.is_loading_orig = false;
+                    } else {
+                        for t in state.open_tabs.iter_mut().filter(|t| t.pin.id == pin_id_orig) {
+                            if let Some((ref path, dims)) = orig_res {
+                                t.orig_path = Some(path.clone());
+                                if dims.is_some() {
+                                    t.image_size = dims;
+                                }
+                            }
+                            t.is_loading_orig = false;
+                        }
                     }
                     cx.notify();
                 });
@@ -501,24 +803,35 @@ impl PinterestApp {
                 .await;
 
             let _ = this.update(cx, |state, cx| {
-                if let Some(t) = state.open_tabs.iter_mut().find(|t| t.pin.id == pin_id_recs) {
-                    t.is_loading_recs = false;
-                    match recs_res {
-                        Ok(Ok((items, bm, source))) => {
-                            t.recommendations = items;
-                            t.rec_bookmark = bm;
-                            t.rec_source = source;
+                match recs_res {
+                    Ok(Ok((items, bm, source))) => {
+                        for t in state.open_tabs.iter_mut().filter(|t| t.pin.id == pin_id_recs) {
+                            t.is_loading_recs = false;
+                            t.recommendations = items.clone();
+                            t.rec_bookmark = bm.clone();
+                            t.rec_source = source.clone();
                             t.recs_error = None;
-                            let areas = build_recs_grid_areas(&t.recommendations);
+                            let areas = build_recs_grid_areas_for_panel_width(
+                                &t.recommendations,
+                                state.recs_panel_width,
+                            );
                             t.recs_grid_state.update(cx, |grid, cx| {
                                 grid.set_areas(areas, cx);
                             });
                         }
-                        Ok(Err(e)) => {
-                            t.recs_error = Some(e.to_string());
+                    }
+                    Ok(Err(e)) => {
+                        let msg = e.to_string();
+                        for t in state.open_tabs.iter_mut().filter(|t| t.pin.id == pin_id_recs) {
+                            t.is_loading_recs = false;
+                            t.recs_error = Some(msg.clone());
                         }
-                        Err(e) => {
-                            t.recs_error = Some(format!("Сбой задачи: {}", e));
+                    }
+                    Err(e) => {
+                        let msg = format!("Сбой задачи: {}", e);
+                        for t in state.open_tabs.iter_mut().filter(|t| t.pin.id == pin_id_recs) {
+                            t.is_loading_recs = false;
+                            t.recs_error = Some(msg.clone());
                         }
                     }
                 }
@@ -574,7 +887,10 @@ impl PinterestApp {
                             t.rec_bookmark = bm;
                             t.rec_source = source;
                             t.recs_error = None;
-                            let areas = build_recs_grid_areas(&t.recommendations);
+                            let areas = build_recs_grid_areas_for_panel_width(
+                                &t.recommendations,
+                                state.recs_panel_width,
+                            );
                             t.recs_grid_state.update(cx, |grid, cx| {
                                 grid.set_areas(areas, cx);
                             });
@@ -634,7 +950,10 @@ impl PinterestApp {
                         Ok(Ok((items, next_bm))) => {
                             append_unique_recommendations(&mut t.recommendations, items, &pin_id);
                             t.rec_bookmark = next_bm;
-                            let areas = build_recs_grid_areas(&t.recommendations);
+                            let areas = build_recs_grid_areas_for_panel_width(
+                                &t.recommendations,
+                                state.recs_panel_width,
+                            );
                             t.recs_grid_state.update(cx, |grid, cx| {
                                 grid.set_areas(areas, cx);
                             });
@@ -662,6 +981,7 @@ impl PinterestApp {
         let Some(idx) = self.active_tab_idx else {
             return;
         };
+        let viewport = self.editor_viewport_size;
         let Some(tab) = self.open_tabs.get_mut(idx) else {
             return;
         };
@@ -673,7 +993,7 @@ impl PinterestApp {
             tab.pan_y = 0.0;
             tab.drag_anchor = None;
         } else {
-            clamp_tab_pan(tab);
+            clamp_tab_pan(tab, viewport);
         }
         cx.notify();
     }
@@ -689,11 +1009,12 @@ impl PinterestApp {
 
     pub fn update_image_pan(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(idx) = self.active_tab_idx else { return };
+        let viewport = self.editor_viewport_size;
         let Some(tab) = self.open_tabs.get_mut(idx) else { return };
         if let Some((anchor_x, anchor_y)) = tab.drag_anchor {
             tab.pan_x = f32::from(pos.x) - anchor_x;
             tab.pan_y = f32::from(pos.y) - anchor_y;
-            clamp_tab_pan(tab);
+            clamp_tab_pan(tab, viewport);
             cx.notify();
         }
     }
@@ -715,6 +1036,25 @@ impl PinterestApp {
         self.active_tab_idx = next_active_tab_after_close(self.open_tabs.len(), idx);
         self.persist_state();
         self.load_active_tab_if_needed(cx);
+        cx.notify();
+    }
+
+    pub fn update_recs_panel_width(&mut self, measured_width: f32, cx: &mut Context<Self>) {
+        if measured_width <= 120.0 || (self.recs_panel_width - measured_width).abs() <= 4.0 {
+            return;
+        }
+        self.recs_panel_width = measured_width;
+        for tab in &self.open_tabs {
+            if !tab.recommendations.is_empty() {
+                let areas = build_recs_grid_areas_for_panel_width(
+                    &tab.recommendations,
+                    measured_width,
+                );
+                tab.recs_grid_state.update(cx, |grid, cx| {
+                    grid.set_areas(areas, cx);
+                });
+            }
+        }
         cx.notify();
     }
 
@@ -774,8 +1114,22 @@ impl PinterestApp {
     }
 }
 
-fn clamp_tab_pan(tab: &mut OpenPinTab) {
-    let (pan_x, pan_y) = compute_clamped_pan(tab.zoom, tab.image_size, tab.pan_x, tab.pan_y);
+fn clamp_tab_pan(tab: &mut OpenPinTab, viewport: Option<(f32, f32)>) {
+    let (pan_x, pan_y) = match viewport {
+        Some((vw, vh)) if vw > 0.0 && vh > 0.0 => {
+            let base_w = (vw * 0.92).max(BASE_IMAGE_WIDTH);
+            compute_clamped_pan_in_viewport(
+                tab.zoom,
+                tab.image_size,
+                tab.pan_x,
+                tab.pan_y,
+                vw,
+                vh,
+                base_w,
+            )
+        }
+        _ => compute_clamped_pan(tab.zoom, tab.image_size, tab.pan_x, tab.pan_y),
+    };
     tab.pan_x = pan_x;
     tab.pan_y = pan_y;
 }

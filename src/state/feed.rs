@@ -291,6 +291,12 @@ impl PinterestApp {
             .scroll_to_item(next, ScrollStrategy::Center);
         let entry = self.feed_items[next].clone();
         let is_board_pin = self.feed_type == FeedType::BoardPins;
-        self.open_pin_in_tab(entry.pin, entry.preview_path, is_board_pin, cx);
+        self.open_pin_with_mode(
+            entry.pin,
+            entry.preview_path,
+            is_board_pin,
+            crate::state::tabs::TabOpenMode::Preview,
+            cx,
+        );
     }
 }

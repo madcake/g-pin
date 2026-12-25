@@ -6,19 +6,23 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-pub fn render_sidebar(app: &PinterestApp, cx: &mut Context<PinterestApp>) -> impl IntoElement {
+pub fn render_sidebar(
+    app: &PinterestApp,
+    app_entity: &Entity<PinterestApp>,
+    cx: &App,
+) -> impl IntoElement {
     let username = app.username_input.read(cx).value().trim().to_string();
     let is_logged_in = app.client.is_some() && !app.boards.is_empty();
     let show_auth_form = app.is_editing_auth || !is_logged_in;
+    let weak_login = app_entity.downgrade();
+    let weak_cancel = app_entity.downgrade();
+    let weak_edit = app_entity.downgrade();
 
     div()
         .v_flex()
-        .w(px(240.0))
-        .h_full()
-        .flex_none()
+        .size_full()
+        .min_h_0()
         .bg(cx.theme().secondary)
-        .border_r_1()
-        .border_color(cx.theme().border)
         // --- Блок профиля или формы входа ---
         .child(
             div()
@@ -48,9 +52,11 @@ pub fn render_sidebar(app: &PinterestApp, cx: &mut Context<PinterestApp>) -> imp
                                         .primary()
                                         .small()
                                         .label("Войти")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.login(window, cx);
-                                        })),
+                                        .on_click(move |_, window, cx| {
+                                            _ = weak_login.update(cx, |this, cx| {
+                                                this.login(window, cx);
+                                            });
+                                        }),
                                 )
                                 .when(is_logged_in, |row| {
                                     row.child(
@@ -58,10 +64,12 @@ pub fn render_sidebar(app: &PinterestApp, cx: &mut Context<PinterestApp>) -> imp
                                             .ghost()
                                             .small()
                                             .label("Отмена")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.is_editing_auth = false;
-                                                cx.notify();
-                                            })),
+                                            .on_click(move |_, _, cx| {
+                                                _ = weak_cancel.update(cx, |this, cx| {
+                                                    this.is_editing_auth = false;
+                                                    cx.notify();
+                                                });
+                                            }),
                                     )
                                 }),
                         )
@@ -86,10 +94,12 @@ pub fn render_sidebar(app: &PinterestApp, cx: &mut Context<PinterestApp>) -> imp
                                         .ghost()
                                         .xsmall()
                                         .label("Сессия")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.is_editing_auth = true;
-                                            cx.notify();
-                                        })),
+                                        .on_click(move |_, _, cx| {
+                                            _ = weak_edit.update(cx, |this, cx| {
+                                                this.is_editing_auth = true;
+                                                cx.notify();
+                                            });
+                                        }),
                                 ),
                         )
                         .child(

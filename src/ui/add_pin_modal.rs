@@ -24,11 +24,17 @@ impl AddPinForm {
     }
 }
 
-pub fn render_add_pin_modal(app: &PinterestApp, cx: &mut Context<PinterestApp>) -> impl IntoElement {
+pub fn render_add_pin_modal(
+    app: &PinterestApp,
+    app_entity: &Entity<PinterestApp>,
+    cx: &App,
+) -> impl IntoElement {
     let board_name = app
         .selected_board()
         .map(|b| b.name)
         .unwrap_or_else(|| "Не выбрана".into());
+    let weak_close = app_entity.downgrade();
+    let weak_publish = app_entity.downgrade();
 
     div()
         .v_flex()
@@ -52,10 +58,12 @@ pub fn render_add_pin_modal(app: &PinterestApp, cx: &mut Context<PinterestApp>) 
                         .ghost()
                         .xsmall()
                         .icon(IconName::Close)
-                        .on_click(cx.listener(|state, _, _, cx| {
-                            state.show_add_modal = false;
-                            cx.notify();
-                        })),
+                        .on_click(move |_, _, cx| {
+                            _ = weak_close.update(cx, |state, cx| {
+                                state.show_add_modal = false;
+                                cx.notify();
+                            });
+                        }),
                 ),
         )
         .child(Input::new(&app.add_form.image_url).small())
@@ -69,7 +77,9 @@ pub fn render_add_pin_modal(app: &PinterestApp, cx: &mut Context<PinterestApp>) 
                     .small()
                     .loading(app.add_form.is_submitting)
                     .label("Опубликовать пин")
-                    .on_click(cx.listener(|state, _, window, cx| state.submit_new_pin(window, cx))),
+                    .on_click(move |_, window, cx| {
+                        _ = weak_publish.update(cx, |state, cx| state.submit_new_pin(window, cx));
+                    }),
             ),
         )
 }

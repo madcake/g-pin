@@ -1,5 +1,6 @@
 use crate::models::{PinData, SavedAppState};
 use anyhow::Result;
+use gpui_kit::component::dock::DockAreaState;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
@@ -124,6 +125,10 @@ impl AppCache {
         self.cred_dir.join("app_state.json")
     }
 
+    pub fn dock_state_file(&self) -> PathBuf {
+        self.cred_dir.join("dock_layout.json")
+    }
+
     pub fn save_app_state(&self, state: &SavedAppState) -> Result<()> {
         if let Some(parent) = self.app_state_file().parent() {
             let _ = fs::create_dir_all(parent);
@@ -141,6 +146,28 @@ impl AppCache {
             .ok()
             .and_then(|raw| serde_json::from_str::<SavedAppState>(&raw).ok())
             .unwrap_or_default()
+    }
+
+    pub fn save_dock_state(&self, state: &DockAreaState) -> Result<()> {
+        if let Some(parent) = self.dock_state_file().parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let json = serde_json::to_string_pretty(state)?;
+        let path = self.dock_state_file();
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, json)?;
+        fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
+    pub fn load_dock_state(&self) -> Option<DockAreaState> {
+        fs::read_to_string(self.dock_state_file())
+            .ok()
+            .and_then(|raw| serde_json::from_str::<DockAreaState>(&raw).ok())
+    }
+
+    pub fn clear_dock_state(&self) {
+        let _ = fs::remove_file(self.dock_state_file());
     }
 
     pub fn images_dir_for(&self, bucket: CacheBucket) -> &Path {

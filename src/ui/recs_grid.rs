@@ -1,5 +1,6 @@
 use crate::models::{OpenPinTab, PinData, PinRecsSource};
 use crate::state::PinterestApp;
+use crate::state::tabs::tab_open_mode_for_click_count;
 use gpui_kit::component::button::*;
 use gpui_kit::component::grid_layout::{GridArea, GridItem, grid_layout};
 use gpui_kit::component::*;
@@ -8,36 +9,66 @@ use gpui_kit::*;
 use std::path::PathBuf;
 
 pub const RECS_GRID_COLS: usize = 2;
-pub const RECS_ROW_HEIGHT_REMS: f32 = 1.5;
+pub const RECS_ROW_HEIGHT_REMS: f32 = 0.5;
 pub const RECS_ROW_HEIGHT_PX: f32 = RECS_ROW_HEIGHT_REMS * 16.0;
 pub const RECS_GRID_GAP_PX: f32 = 8.0;
-pub const RECS_REF_IMAGE_WIDTH: f32 = 300.0;
-pub const RECS_CARD_CHROME_HEIGHT: f32 = 72.0;
-pub const RECS_DEFAULT_IMAGE_HEIGHT: f32 = 200.0;
-pub const RECS_TITLE_HEIGHT: f32 = 32.0;
+pub const RECS_PANEL_PADDING_H: f32 = 24.0;
+pub const RECS_CARD_CHROME_WIDTH: f32 = 18.0;
+pub const RECS_DEFAULT_PANEL_WIDTH: f32 = 340.0;
+pub const RECS_CARD_CHROME_HEIGHT: f32 = 78.0;
+pub const RECS_CARD_TEXT_ONLY_HEIGHT: f32 = 74.0;
+pub const RECS_DEFAULT_IMAGE_HEIGHT: f32 = 170.0;
+pub const RECS_TITLE_HEIGHT: f32 = 36.0;
 pub const RECS_META_HEIGHT: f32 = 16.0;
-pub const RECS_MIN_ROW_SPAN: usize = 4;
+pub const RECS_MIN_ROW_SPAN: usize = 6;
 
 pub fn rec_grid_item_id(idx: usize, pin_id: &str) -> SharedString {
     SharedString::from(format!("rec-{idx}-{pin_id}"))
 }
 
-pub fn recs_row_span_for_dims(dims: Option<(u32, u32)>, has_preview: bool) -> usize {
+pub fn recs_image_width_for_panel(panel_width: f32) -> f32 {
+    let total_gaps = RECS_GRID_GAP_PX * (RECS_GRID_COLS.saturating_sub(1) as f32);
+    let col_width =
+        ((panel_width - RECS_PANEL_PADDING_H - total_gaps) / RECS_GRID_COLS as f32).max(100.0);
+    (col_width - RECS_CARD_CHROME_WIDTH).max(80.0)
+}
+
+pub fn recs_row_span_for_dims_and_width(
+    dims: Option<(u32, u32)>,
+    has_preview: bool,
+    image_width: f32,
+) -> usize {
     let img_h = match dims {
         Some((w, h)) if w > 0 && h > 0 => {
-            (RECS_REF_IMAGE_WIDTH * (h as f32 / w as f32)).clamp(120.0, 520.0)
+            (image_width * (h as f32 / w as f32)).clamp(80.0, 420.0)
         }
-        _ if has_preview => RECS_DEFAULT_IMAGE_HEIGHT,
+        _ if has_preview => (image_width * 1.25).clamp(100.0, RECS_DEFAULT_IMAGE_HEIGHT),
         _ => 0.0,
     };
-    let total_h = img_h + RECS_CARD_CHROME_HEIGHT;
+    let total_h = if img_h > 0.0 {
+        img_h + RECS_CARD_CHROME_HEIGHT
+    } else {
+        RECS_CARD_TEXT_ONLY_HEIGHT
+    };
     let step = RECS_ROW_HEIGHT_PX + RECS_GRID_GAP_PX;
     ((total_h + RECS_GRID_GAP_PX) / step)
         .ceil()
         .max(RECS_MIN_ROW_SPAN as f32) as usize
 }
 
-pub fn build_recs_grid_areas(recommendations: &[(PinData, Option<PathBuf>)]) -> Vec<GridArea> {
+pub fn recs_row_span_for_dims(dims: Option<(u32, u32)>, has_preview: bool) -> usize {
+    recs_row_span_for_dims_and_width(
+        dims,
+        has_preview,
+        recs_image_width_for_panel(RECS_DEFAULT_PANEL_WIDTH),
+    )
+}
+
+pub fn build_recs_grid_areas_for_panel_width(
+    recommendations: &[(PinData, Option<PathBuf>)],
+    panel_width: f32,
+) -> Vec<GridArea> {
+    let image_width = recs_image_width_for_panel(panel_width);
     let mut col_rows = [0usize; RECS_GRID_COLS];
     let mut areas = Vec::with_capacity(recommendations.len());
 
@@ -47,7 +78,7 @@ pub fn build_recs_grid_areas(recommendations: &[(PinData, Option<PathBuf>)]) -> 
         let dims = preview_path
             .as_ref()
             .and_then(|p| image::image_dimensions(p).ok());
-        let row_span = recs_row_span_for_dims(dims, preview_path.is_some());
+        let row_span = recs_row_span_for_dims_and_width(dims, preview_path.is_some(), image_width);
 
         areas.push(
             GridArea::new(rec_grid_item_id(idx, &pin.id))
@@ -62,6 +93,10 @@ pub fn build_recs_grid_areas(recommendations: &[(PinData, Option<PathBuf>)]) -> 
     areas
 }
 
+pub fn build_recs_grid_areas(recommendations: &[(PinData, Option<PathBuf>)]) -> Vec<GridArea> {
+    build_recs_grid_areas_for_panel_width(recommendations, RECS_DEFAULT_PANEL_WIDTH)
+}
+
 pub fn recs_source_label(source: &PinRecsSource) -> &'static str {
     match source {
         PinRecsSource::RelatedPinFeed => "визуально похожие",
@@ -70,8 +105,15 @@ pub fn recs_source_label(source: &PinRecsSource) -> &'static str {
     }
 }
 
-pub fn render_recs_section(tab: &OpenPinTab, cx: &mut Context<PinterestApp>) -> impl IntoElement {
+pub fn render_recs_section(
+    tab: &OpenPinTab,
+    app_entity: &Entity<PinterestApp>,
+    cx: &App,
+) -> impl IntoElement {
     let grid_id = SharedString::from(format!("recs-grid-{}", tab.pin.id));
+    let weak_refresh = app_entity.downgrade();
+    let weak_cards = app_entity.downgrade();
+    let weak_more = app_entity.downgrade();
     let count_label = if tab.recommendations.is_empty() {
         String::new()
     } else {
@@ -85,7 +127,6 @@ pub fn render_recs_section(tab: &OpenPinTab, cx: &mut Context<PinterestApp>) -> 
     div()
         .v_flex()
         .gap_2()
-        .mt_2()
         .child(
             div()
                 .h_flex()
@@ -118,7 +159,11 @@ pub fn render_recs_section(tab: &OpenPinTab, cx: &mut Context<PinterestApp>) -> 
                         .xsmall()
                         .icon(IconName::RefreshCw)
                         .disabled(tab.is_loading_recs)
-                        .on_click(cx.listener(|state, _, _, cx| state.refresh_active_tab_recs(cx))),
+                        .on_click(move |_, _, cx| {
+                            _ = weak_refresh.update(cx, |state, cx| {
+                                state.refresh_active_tab_recs(cx);
+                            });
+                        }),
                 ),
         )
         .when(
@@ -189,6 +234,7 @@ pub fn render_recs_section(tab: &OpenPinTab, cx: &mut Context<PinterestApp>) -> 
                                 let click_path = rec_path.clone();
                                 let item_id = rec_grid_item_id(idx, &rec_pin.id);
                                 let hover_border = cx.theme().primary;
+                                let weak_open = weak_cards.clone();
 
                                 GridItem::new(item_id)
                                     .rounded_md()
@@ -207,15 +253,22 @@ pub fn render_recs_section(tab: &OpenPinTab, cx: &mut Context<PinterestApp>) -> 
                                             .hover(move |s| s.border_color(hover_border))
                                             .on_mouse_down(
                                                 MouseButton::Left,
-                                                cx.listener(move |state, _, _, cx| {
+                                                move |event: &MouseDownEvent, _, cx| {
                                                     cx.stop_propagation();
-                                                    state.open_pin_in_tab(
-                                                        click_pin.clone(),
-                                                        click_path.clone(),
-                                                        false,
-                                                        cx,
-                                                    );
-                                                }),
+                                                    let pin = click_pin.clone();
+                                                    let path = click_path.clone();
+                                                    let mode =
+                                                        tab_open_mode_for_click_count(event.click_count);
+                                                    _ = weak_open.update(cx, |state, cx| {
+                                                        state.open_pin_with_mode(
+                                                            pin.clone(),
+                                                            path.clone(),
+                                                            false,
+                                                            mode,
+                                                            cx,
+                                                        );
+                                                    });
+                                                },
                                             )
                                             .when_some(rec_path.clone(), |card, p| {
                                                 card.child(
@@ -264,7 +317,11 @@ pub fn render_recs_section(tab: &OpenPinTab, cx: &mut Context<PinterestApp>) -> 
                         } else {
                             "Ещё похожие пины"
                         })
-                        .on_click(cx.listener(|state, _, _, cx| state.load_more_tab_recs(cx))),
+                        .on_click(move |_, _, cx| {
+                            _ = weak_more.update(cx, |state, cx| {
+                                state.load_more_tab_recs(cx);
+                            });
+                        }),
                 )
             },
         )

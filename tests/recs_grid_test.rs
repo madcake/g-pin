@@ -1,7 +1,10 @@
 use grab_pinterest::models::PinData;
+use grab_pinterest::ui::dock_panels::should_update_recs_panel_width;
 use grab_pinterest::ui::recs_grid::{
-    RECS_GRID_COLS, RECS_MIN_ROW_SPAN, build_recs_grid_areas, rec_grid_item_id,
-    recs_row_span_for_dims,
+    RECS_CARD_CHROME_HEIGHT, RECS_CARD_TEXT_ONLY_HEIGHT, RECS_DEFAULT_PANEL_WIDTH, RECS_GRID_COLS,
+    RECS_GRID_GAP_PX, RECS_MIN_ROW_SPAN, RECS_ROW_HEIGHT_PX, build_recs_grid_areas,
+    build_recs_grid_areas_for_panel_width, rec_grid_item_id, recs_image_width_for_panel,
+    recs_row_span_for_dims, recs_row_span_for_dims_and_width,
 };
 use std::path::PathBuf;
 
@@ -29,8 +32,12 @@ fn write_temp_png(name: &str, width: u32, height: u32) -> PathBuf {
     path
 }
 
+fn item_pixel_height(row_span: usize) -> f32 {
+    RECS_ROW_HEIGHT_PX * row_span as f32 + RECS_GRID_GAP_PX * row_span.saturating_sub(1) as f32
+}
+
 #[test]
-fn recs_row_span_scales_with_aspect_ratio_and_fallbacks() {
+fn recs_row_span_scales_with_aspect_ratio_and_panel_width_without_excess_padding() {
     let wide = recs_row_span_for_dims(Some((600, 300)), true);
     let tall = recs_row_span_for_dims(Some((300, 600)), true);
     let no_img = recs_row_span_for_dims(None, false);
@@ -39,10 +46,29 @@ fn recs_row_span_scales_with_aspect_ratio_and_fallbacks() {
     assert!(tall > wide);
     assert!(default_img > no_img);
     assert_eq!(no_img, RECS_MIN_ROW_SPAN);
+    assert!(item_pixel_height(no_img) >= RECS_CARD_TEXT_ONLY_HEIGHT);
+
+    // В правой dock-панели (~340px) ширина картинки ~136px:
+    // карточка 1000x1500 должна иметь высоту ~204px (картинка) + 78px (хром) ≈ 282px,
+    // а не ~520px, как при фиксированных 300px.
+    let img_w_340 = recs_image_width_for_panel(RECS_DEFAULT_PANEL_WIDTH);
+    assert!((img_w_340 - 136.0).abs() < 1.0);
+    let span_340 = recs_row_span_for_dims_and_width(Some((1000, 1500)), true, img_w_340);
+    let px_h_340 = item_pixel_height(span_340);
+    let expected_content_h = img_w_340 * 1.5 + RECS_CARD_CHROME_HEIGHT;
+    assert!(
+        (px_h_340 - expected_content_h).abs() <= RECS_ROW_HEIGHT_PX + RECS_GRID_GAP_PX,
+        "item height {px_h_340} should closely match content height {expected_content_h}"
+    );
+
+    // При расширении правой dock-панели (например до 640px) row_span динамически растёт
+    let img_w_640 = recs_image_width_for_panel(640.0);
+    let span_640 = recs_row_span_for_dims_and_width(Some((1000, 1500)), true, img_w_640);
+    assert!(span_640 > span_340);
 }
 
 #[test]
-fn build_recs_grid_areas_packs_two_columns_without_overlaps_and_unique_ids() {
+fn build_recs_grid_areas_packs_two_columns_without_overlaps_and_adapts_to_panel_width() {
     let tall_path = write_temp_png("rec_tall.png", 200, 500);
     let wide_path = write_temp_png("rec_wide.png", 500, 200);
     let square_path = write_temp_png("rec_square.png", 300, 300);
@@ -54,20 +80,31 @@ fn build_recs_grid_areas_packs_two_columns_without_overlaps_and_unique_ids() {
         (sample_pin("4", "NoImg"), None),
     ];
 
-    let areas = build_recs_grid_areas(&recs);
-    assert_eq!(areas.len(), 4);
+    let areas_narrow = build_recs_grid_areas(&recs);
+    let areas_wide = build_recs_grid_areas_for_panel_width(&recs, 620.0);
+    assert_eq!(areas_narrow.len(), 4);
+    assert_eq!(areas_wide.len(), 4);
 
     // Первый элемент в колонке 0, второй в колонке 1, третий должен попасть в более короткую колонку 1
-    assert_eq!((areas[0].col, areas[0].row, areas[0].col_span), (0, 0, 1));
-    assert_eq!((areas[1].col, areas[1].row, areas[1].col_span), (1, 0, 1));
-    assert_eq!(areas[2].col, 1);
-    assert_eq!(areas[2].row, areas[1].row_span);
-    assert!(areas.iter().all(|a| a.col < RECS_GRID_COLS));
+    assert_eq!((areas_narrow[0].col, areas_narrow[0].row, areas_narrow[0].col_span), (0, 0, 1));
+    assert_eq!((areas_narrow[1].col, areas_narrow[1].row, areas_narrow[1].col_span), (1, 0, 1));
+    assert_eq!(areas_narrow[2].col, 1);
+    assert_eq!(areas_narrow[2].row, areas_narrow[1].row_span);
+    assert!(areas_narrow.iter().all(|a| a.col < RECS_GRID_COLS));
+
+    // В широкой панели высота итемов пропорционально больше
+    assert!(areas_wide[0].row_span > areas_narrow[0].row_span);
+    assert!(areas_wide[2].row_span > areas_narrow[2].row_span);
 
     // Уникальные ID даже при совпадении pin.id
-    assert_eq!(areas[0].id, rec_grid_item_id(0, "1"));
-    assert_eq!(areas[2].id, rec_grid_item_id(2, "1"));
-    assert_ne!(areas[0].id, areas[2].id);
+    assert_eq!(areas_narrow[0].id, rec_grid_item_id(0, "1"));
+    assert_eq!(areas_narrow[2].id, rec_grid_item_id(2, "1"));
+    assert_ne!(areas_narrow[0].id, areas_narrow[2].id);
+
+    // Фильтр дребезга ширины панели рекомендаций
+    assert!(!should_update_recs_panel_width(340.0, 0.0));
+    assert!(!should_update_recs_panel_width(340.0, 343.0));
+    assert!(should_update_recs_panel_width(340.0, 420.0));
 
     let _ = std::fs::remove_file(tall_path);
     let _ = std::fs::remove_file(wide_path);
