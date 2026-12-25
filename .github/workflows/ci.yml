@@ -22,14 +22,25 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: macOS
-            os: macos-15-intel
-          - name: Windows
+          - name: macOS (ARM64)
+            os: macos-15
+          - name: Linux (x86_64)
+            os: ubuntu-latest
+          - name: Windows (x86_64)
             os: windows-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake pkg-config libfreetype-dev libfontconfig1-dev \
+            libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libgl1-mesa-dev libegl1-mesa-dev
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

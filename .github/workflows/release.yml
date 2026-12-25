@@ -34,9 +34,11 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - name: macOS
-            os: macos-15-intel
-          - name: Windows
+          - name: macOS (ARM64)
+            os: macos-15
+          - name: Linux (x86_64)
+            os: ubuntu-latest
+          - name: Windows (x86_64)
             os: windows-latest
 
     steps:
@@ -44,6 +46,15 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ github.event_name == 'pull_request' && github.base_ref || github.ref }}
+
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake pkg-config libfreetype-dev libfontconfig1-dev \
+            libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libgl1-mesa-dev libegl1-mesa-dev
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -65,10 +76,10 @@ jobs:
         run: cargo test --locked
 
   build-macos:
-    name: Build macOS (arm64 + x86_64)
+    name: Build macOS (ARM64)
     needs: test
     if: success() && (github.event_name != 'pull_request' || github.event.pull_request.merged == true)
-    runs-on: macos-15-intel
+    runs-on: macos-15
 
     steps:
       - name: Checkout repository
@@ -76,17 +87,17 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.base_ref || github.ref }}
 
-      - name: Install Rust macOS targets
+      - name: Install Rust macOS ARM64 target
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: aarch64-apple-darwin
 
       - name: Cache Rust dependencies and build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release-macos
+          shared-key: release-macos-arm64
 
-      - name: Build and package macOS .app bundles
+      - name: Build and package macOS ARM64 .app bundle
         shell: bash
         env:
           INPUT_TAG: ${{ inputs.tag }}
@@ -99,33 +110,79 @@ jobs:
             RELEASE_TAG="${GITHUB_REF_NAME:-}"
           fi
 
-          mkdir -p dist
-          for entry in "arm64:aarch64-apple-darwin" "x86_64:x86_64-apple-darwin"; do
-            ARCH="${entry%%:*}"
-            TARGET="${entry#*:}"
-            cargo build --release --locked --target "$TARGET"
+          TARGET="aarch64-apple-darwin"
+          cargo build --release --locked --target "$TARGET"
 
-            WORK_DIR="dist/$ARCH"
-            APP_DIR="$WORK_DIR/Grab Pinterest.app"
-            rm -rf "$WORK_DIR"
-            mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
-            cp "target/$TARGET/release/grab-pinterest" "$APP_DIR/Contents/MacOS/grab-pinterest"
-            chmod +x "$APP_DIR/Contents/MacOS/grab-pinterest"
-            cp assets/Info.plist "$APP_DIR/Contents/Info.plist"
-            if [[ "$RELEASE_TAG" == v* ]]; then
-              VERSION="${RELEASE_TAG#v}"
-              /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP_DIR/Contents/Info.plist"
-              /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$APP_DIR/Contents/Info.plist"
-            fi
-            cp assets/AppIcon.icns "$APP_DIR/Contents/Resources/AppIcon.icns"
-            ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "dist/grab-pinterest-macos-$ARCH.zip"
-          done
+          WORK_DIR="dist/arm64"
+          APP_DIR="$WORK_DIR/Grab Pinterest.app"
+          rm -rf "$WORK_DIR"
+          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" dist
+          cp "target/$TARGET/release/grab-pinterest" "$APP_DIR/Contents/MacOS/grab-pinterest"
+          chmod +x "$APP_DIR/Contents/MacOS/grab-pinterest"
+          cp assets/Info.plist "$APP_DIR/Contents/Info.plist"
+          if [[ "$RELEASE_TAG" == v* ]]; then
+            VERSION="${RELEASE_TAG#v}"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP_DIR/Contents/Info.plist"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$APP_DIR/Contents/Info.plist"
+          fi
+          cp assets/AppIcon.icns "$APP_DIR/Contents/Resources/AppIcon.icns"
+          ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "dist/grab-pinterest-macos-arm64.zip"
 
-      - name: Upload macOS artifacts
+      - name: Upload macOS artifact
         uses: actions/upload-artifact@v7
         with:
-          name: grab-pinterest-macos
-          path: dist/grab-pinterest-macos-*.zip
+          name: grab-pinterest-macos-arm64
+          path: dist/grab-pinterest-macos-arm64.zip
+
+  build-linux:
+    name: Build Linux (x86_64)
+    needs: test
+    if: success() && (github.event_name != 'pull_request' || github.event.pull_request.merged == true)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.base_ref || github.ref }}
+
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake pkg-config libfreetype-dev libfontconfig1-dev \
+            libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libgl1-mesa-dev libegl1-mesa-dev
+
+      - name: Install Rust toolchain (x86_64-unknown-linux-gnu)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-x86_64-unknown-linux-gnu
+
+      - name: Build release binary
+        run: cargo build --release --locked --target x86_64-unknown-linux-gnu
+
+      - name: Package Linux release archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG_DIR="dist/grab-pinterest-linux-x86_64"
+          rm -rf "$PKG_DIR"
+          mkdir -p "$PKG_DIR"
+          cp "target/x86_64-unknown-linux-gnu/release/grab-pinterest" "$PKG_DIR/grab-pinterest"
+          chmod +x "$PKG_DIR/grab-pinterest"
+          tar -C dist -czf dist/grab-pinterest-linux-x86_64.tar.gz grab-pinterest-linux-x86_64
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: grab-pinterest-linux-x86_64
+          path: dist/grab-pinterest-linux-x86_64.tar.gz
 
   build-windows:
     name: Build Windows (x86_64)
@@ -167,7 +224,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-macos, build-windows]
+    needs: [build-macos, build-linux, build-windows]
     if: success() && ((github.event_name == 'pull_request' && github.event.pull_request.merged == true) || startsWith(github.ref, 'refs/tags/v') || inputs.tag != '')
     runs-on: ubuntu-latest
 
@@ -183,7 +240,7 @@ jobs:
         run: |
           set -euo pipefail
           cd release-artifacts
-          sha256sum grab-pinterest-*.zip > SHA256SUMS.txt
+          sha256sum grab-pinterest-*.zip grab-pinterest-*.tar.gz > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create or update GitHub Release
@@ -204,9 +261,9 @@ jobs:
           if [ "$EVENT_NAME" = "pull_request" ]; then
             RELEASE_TAG="pr-$PR_NUMBER"
             if gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-              gh release upload "$RELEASE_TAG" grab-pinterest-*.zip SHA256SUMS.txt --clobber --repo "${{ github.repository }}"
+              gh release upload "$RELEASE_TAG" grab-pinterest-*.zip grab-pinterest-*.tar.gz SHA256SUMS.txt --clobber --repo "${{ github.repository }}"
             else
-              gh release create "$RELEASE_TAG" grab-pinterest-*.zip SHA256SUMS.txt \
+              gh release create "$RELEASE_TAG" grab-pinterest-*.zip grab-pinterest-*.tar.gz SHA256SUMS.txt \
                 --repo "${{ github.repository }}" \
                 --target "$MERGE_SHA" \
                 --title "Grab Pinterest (PR #$PR_NUMBER)" \
@@ -216,9 +273,9 @@ jobs:
           else
             RELEASE_TAG="${INPUT_TAG:-$REF_NAME}"
             if gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-              gh release upload "$RELEASE_TAG" grab-pinterest-*.zip SHA256SUMS.txt --clobber --repo "${{ github.repository }}"
+              gh release upload "$RELEASE_TAG" grab-pinterest-*.zip grab-pinterest-*.tar.gz SHA256SUMS.txt --clobber --repo "${{ github.repository }}"
             else
-              gh release create "$RELEASE_TAG" grab-pinterest-*.zip SHA256SUMS.txt \
+              gh release create "$RELEASE_TAG" grab-pinterest-*.zip grab-pinterest-*.tar.gz SHA256SUMS.txt \
                 --repo "${{ github.repository }}" \
                 --title "Grab Pinterest $RELEASE_TAG" \
                 --generate-notes

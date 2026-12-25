@@ -59,8 +59,9 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
     let ci_workflow =
         std::fs::read_to_string(&ci_workflow_path).expect(".github/workflows/ci.yml must exist");
     for required in [
-        "macos-15-intel",
-        "windows-latest",
+        "os: macos-15",
+        "os: ubuntu-latest",
+        "os: windows-latest",
         "actions/checkout@v6",
         "Swatinem/rust-cache@v2",
         "cargo check",
@@ -82,8 +83,9 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
     let pr_merge_workflow = std::fs::read_to_string(&pr_merge_workflow_path)
         .expect(".github/workflows/pr-merge.yml must exist");
     for required in [
-        "macos-15-intel",
-        "windows-latest",
+        "os: macos-15",
+        "os: ubuntu-latest",
+        "os: windows-latest",
         "types: [closed]",
         "github.event.pull_request.merged == true",
         "actions/checkout@v6",
@@ -112,7 +114,8 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
     let release_workflow = std::fs::read_to_string(&release_workflow_path)
         .expect(".github/workflows/release.yml must exist");
     for required in [
-        "macos-15-intel",
+        "macos-15",
+        "ubuntu-latest",
         "windows-latest",
         "tags: [\"v*\"]",
         "types: [closed]",
@@ -123,12 +126,14 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
         "actions/download-artifact@v7",
         "Swatinem/rust-cache@v2",
         "aarch64-apple-darwin",
-        "x86_64-apple-darwin",
+        "x86_64-unknown-linux-gnu",
         "x86_64-pc-windows-msvc",
+        "needs: [build-macos, build-linux, build-windows]",
         "SDKROOT",
         "Grab Pinterest.app",
         "grab-pinterest.exe",
-        "grab-pinterest-macos-",
+        "grab-pinterest-macos-arm64.zip",
+        "grab-pinterest-linux-x86_64.tar.gz",
         "grab-pinterest-windows-x86_64.zip",
         "SHA256SUMS.txt",
         "gh release create",
@@ -146,10 +151,8 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
         ("release.yml", &release_workflow),
     ] {
         assert!(
-            !workflow
-                .lines()
-                .any(|line| matches!(line.trim(), "os: macos-15" | "runs-on: macos-15")),
-            "{name} must use macos-15-intel instead of capacity-constrained arm64 macos-15"
+            !workflow.contains("macos-15-intel") && !workflow.contains("x86_64-apple-darwin"),
+            "{name} must target only macOS ARM runners (macos-15 / aarch64-apple-darwin)"
         );
         for deprecated in [
             "actions/checkout@v4",
