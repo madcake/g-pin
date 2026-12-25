@@ -59,7 +59,7 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
     let ci_workflow =
         std::fs::read_to_string(&ci_workflow_path).expect(".github/workflows/ci.yml must exist");
     for required in [
-        "macos-15",
+        "macos-15-intel",
         "windows-latest",
         "actions/checkout@v6",
         "Swatinem/rust-cache@v2",
@@ -82,7 +82,7 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
     let pr_merge_workflow = std::fs::read_to_string(&pr_merge_workflow_path)
         .expect(".github/workflows/pr-merge.yml must exist");
     for required in [
-        "macos-15",
+        "macos-15-intel",
         "windows-latest",
         "types: [closed]",
         "github.event.pull_request.merged == true",
@@ -112,7 +112,7 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
     let release_workflow = std::fs::read_to_string(&release_workflow_path)
         .expect(".github/workflows/release.yml must exist");
     for required in [
-        "macos-15",
+        "macos-15-intel",
         "windows-latest",
         "tags: [\"v*\"]",
         "types: [closed]",
@@ -125,6 +125,7 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
         "aarch64-apple-darwin",
         "x86_64-apple-darwin",
         "x86_64-pc-windows-msvc",
+        "SDKROOT",
         "Grab Pinterest.app",
         "grab-pinterest.exe",
         "grab-pinterest-macos-",
@@ -144,6 +145,12 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
         ("pr-merge.yml", &pr_merge_workflow),
         ("release.yml", &release_workflow),
     ] {
+        assert!(
+            !workflow
+                .lines()
+                .any(|line| matches!(line.trim(), "os: macos-15" | "runs-on: macos-15")),
+            "{name} must use macos-15-intel instead of capacity-constrained arm64 macos-15"
+        );
         for deprecated in [
             "actions/checkout@v4",
             "actions/cache@v4",

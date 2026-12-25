@@ -35,7 +35,7 @@ jobs:
       matrix:
         include:
           - name: macOS
-            os: macos-15
+            os: macos-15-intel
           - name: Windows
             os: windows-latest
 
@@ -68,7 +68,7 @@ jobs:
     name: Build macOS (arm64 + x86_64)
     needs: test
     if: success() && (github.event_name != 'pull_request' || github.event.pull_request.merged == true)
-    runs-on: macos-15
+    runs-on: macos-15-intel
 
     steps:
       - name: Checkout repository
@@ -92,6 +92,8 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
+          export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+          export MACOSX_DEPLOYMENT_TARGET="11.0"
           RELEASE_TAG="$INPUT_TAG"
           if [ -z "$RELEASE_TAG" ] && [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
             RELEASE_TAG="${GITHUB_REF_NAME:-}"
