@@ -5,22 +5,96 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-pub fn render_zoom_viewer(tab: &OpenPinTab, cx: &mut Context<PinterestApp>) -> impl IntoElement {
-    let display_img = tab.orig_path.clone().or_else(|| tab.preview_path.clone());
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DetailImageStatus {
+    LoadingOriginal,
+    Original,
+    Preview,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedDetailImage<T> {
+    pub image: Option<T>,
+    pub status: DetailImageStatus,
+}
+
+pub fn resolve_detail_image<T>(
+    is_downloading_orig: bool,
+    has_orig_path: bool,
+    orig_asset: Option<std::result::Result<T, ()>>,
+    preview_asset: Option<T>,
+) -> ResolvedDetailImage<T> {
+    match orig_asset {
+        Some(Ok(orig_img)) => ResolvedDetailImage {
+            image: Some(orig_img),
+            status: DetailImageStatus::Original,
+        },
+        None if has_orig_path => ResolvedDetailImage {
+            image: preview_asset,
+            status: DetailImageStatus::LoadingOriginal,
+        },
+        Some(Err(())) | None => ResolvedDetailImage {
+            image: preview_asset,
+            status: if is_downloading_orig {
+                DetailImageStatus::LoadingOriginal
+            } else {
+                DetailImageStatus::Preview
+            },
+        },
+    }
+}
+
+pub fn detail_image_status_label(status: DetailImageStatus, is_zoomed: bool) -> &'static str {
+    match status {
+        DetailImageStatus::LoadingOriginal => "Загрузка оригинала...",
+        _ if is_zoomed => "Зажмите ЛКМ для перетаскивания",
+        DetailImageStatus::Original => "Оригинал (orig)",
+        DetailImageStatus::Preview => "Превью",
+    }
+}
+
+pub fn render_zoom_viewer(
+    tab: &OpenPinTab,
+    window: &mut Window,
+    cx: &mut Context<PinterestApp>,
+) -> impl IntoElement {
+    let orig_asset = tab.orig_path.as_ref().and_then(|path| {
+        window
+            .use_asset::<ImgResourceLoader>(&Resource::from(path.clone()), cx)
+            .map(|res| res.map_err(|_| ()))
+    });
+    let preview_asset = if matches!(orig_asset, Some(Ok(_))) {
+        None
+    } else {
+        tab.preview_path.as_ref().and_then(|path| {
+            window
+                .use_asset::<ImgResourceLoader>(&Resource::from(path.clone()), cx)
+                .and_then(|res| res.ok())
+        })
+    };
+    let resolved = resolve_detail_image(
+        tab.is_loading_orig,
+        tab.orig_path.is_some(),
+        orig_asset,
+        preview_asset,
+    );
     let zoom = tab.zoom;
     let is_zoomed = zoom > 1.01;
     let is_dragging = tab.drag_anchor.is_some();
     let target_width = px(620.0 * zoom);
-    // В обычном режиме (not is_zoomed) задаём img(path).w_full().max_h(px(680.0))
+    // В обычном режиме (not is_zoomed) задаём img(source).w_full().max_h(px(680.0))
     let zoom_percent = format!("{}%", (zoom * 100.0).round() as i32);
+    let detail_img_id = SharedString::from(format!("detail-pin-img-{}", tab.pin.id));
+    let status_label = detail_image_status_label(resolved.status, is_zoomed);
 
     div()
         .v_flex()
         .w_full()
         .gap_2()
-        .when_some(display_img, |col, path| {
+        .when_some(resolved.image, |col, render_image| {
             let image_el = if is_zoomed {
-                img(path)
+                img(ImageSource::Render(render_image))
+                    .id(detail_img_id)
                     .w(target_width)
                     .flex_none()
                     .ml(px(tab.pan_x))
@@ -28,7 +102,8 @@ pub fn render_zoom_viewer(tab: &OpenPinTab, cx: &mut Context<PinterestApp>) -> i
                     .rounded_lg()
                     .object_fit(ObjectFit::Contain)
             } else {
-                img(path)
+                img(ImageSource::Render(render_image))
+                    .id(detail_img_id)
                     .w_full()
                     .max_h(px(680.0))
                     .rounded_lg()
@@ -117,15 +192,7 @@ pub fn render_zoom_viewer(tab: &OpenPinTab, cx: &mut Context<PinterestApp>) -> i
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(if tab.is_loading_orig {
-                            "Загрузка оригинала..."
-                        } else if is_zoomed {
-                            "Зажмите ЛКМ для перетаскивания"
-                        } else if tab.orig_path.is_some() {
-                            "Оригинал (orig)"
-                        } else {
-                            "Превью"
-                        }),
+                        .child(status_label),
                 )
                 .child(
                     div()

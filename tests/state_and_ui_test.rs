@@ -4,7 +4,8 @@ use grab_pinterest::models::{Board, FeedType, PinData, PinRecsSource};
 use grab_pinterest::state::auth::{build_board_select_items, validate_login_credentials};
 use grab_pinterest::state::feed::next_feed_index;
 use grab_pinterest::state::mutations::{
-    format_repin_result, validate_new_pin_image_url, validate_repin_target,
+    format_repin_result, should_refresh_feed_after_repin, validate_new_pin_image_url,
+    validate_repin_target,
 };
 use grab_pinterest::state::tabs::{
     append_unique_recommendations, compute_clamped_pan, compute_next_zoom,
@@ -14,6 +15,9 @@ use grab_pinterest::state::BoardSelectItem;
 use grab_pinterest::ui::boards_list::BoardsListDelegate;
 use grab_pinterest::ui::feed::{feed_mode_label, toggle_feed_type};
 use grab_pinterest::ui::recs_grid::recs_source_label;
+use grab_pinterest::ui::zoom_viewer::{
+    detail_image_status_label, resolve_detail_image, DetailImageStatus,
+};
 use std::path::PathBuf;
 
 fn sample_pin(id: &str) -> PinData {
@@ -210,4 +214,71 @@ fn repin_validation_and_feedback_formatting_work() {
     assert!(err_fb.is_error);
     assert_eq!(err_fb.pin_id, "p1");
     assert!(err_fb.message.contains("403"));
+
+    // После успешного сохранения на текущую открытую доску лента пинов обновляется
+    assert!(should_refresh_feed_after_repin(
+        true,
+        Some("b42"),
+        FeedType::BoardPins,
+        "b42"
+    ));
+    // При ошибке репина, другой выбранной доске или в режиме рекомендаций лента не перезагружается
+    assert!(!should_refresh_feed_after_repin(
+        false,
+        Some("b42"),
+        FeedType::BoardPins,
+        "b42"
+    ));
+    assert!(!should_refresh_feed_after_repin(
+        true,
+        Some("other"),
+        FeedType::BoardPins,
+        "b42"
+    ));
+    assert!(!should_refresh_feed_after_repin(
+        true,
+        None,
+        FeedType::BoardPins,
+        "b42"
+    ));
+    assert!(!should_refresh_feed_after_repin(
+        true,
+        Some("b42"),
+        FeedType::Recommendations,
+        "b42"
+    ));
+}
+
+#[test]
+fn detail_image_keeps_preview_until_original_is_decoded_without_flicker() {
+    // 1. Оригинал ещё скачивается -> показываем готовое превью
+    let downloading = resolve_detail_image(true, false, None::<Result<&str, ()>>, Some("preview"));
+    assert_eq!(downloading.image, Some("preview"));
+    assert_eq!(downloading.status, DetailImageStatus::LoadingOriginal);
+    assert_eq!(
+        detail_image_status_label(downloading.status, false),
+        "Загрузка оригинала..."
+    );
+
+    // 2. Оригинал скачался на диск, но GPUI ещё декодирует его (orig_asset == None) ->
+    //    превью продолжает отображаться, не мигая пустым местом
+    let decoding = resolve_detail_image(false, true, None::<Result<&str, ()>>, Some("preview"));
+    assert_eq!(decoding.image, Some("preview"));
+    assert_eq!(decoding.status, DetailImageStatus::LoadingOriginal);
+
+    // 3. Оригинал полностью декодирован -> мгновенно переключаемся на него
+    let ready = resolve_detail_image(false, true, Some(Ok("orig")), Some("preview"));
+    assert_eq!(ready.image, Some("orig"));
+    assert_eq!(ready.status, DetailImageStatus::Original);
+    assert_eq!(detail_image_status_label(ready.status, false), "Оригинал (orig)");
+    assert_eq!(
+        detail_image_status_label(ready.status, true),
+        "Зажмите ЛКМ для перетаскивания"
+    );
+
+    // 4. Ошибка декодирования оригинала -> остаётся превью и корректный статус
+    let failed = resolve_detail_image(false, true, Some(Err(())), Some("preview"));
+    assert_eq!(failed.image, Some("preview"));
+    assert_eq!(failed.status, DetailImageStatus::Preview);
+    assert_eq!(detail_image_status_label(failed.status, false), "Превью");
 }

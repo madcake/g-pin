@@ -20,7 +20,7 @@ pub fn render_tab_bar(app: &PinterestApp, cx: &mut Context<PinterestApp>) -> imp
         .track_scroll(&app.tab_bar_scroll)
         .children(app.open_tabs.iter().enumerate().map(|(idx, tab)| {
             let is_active = idx == active_idx;
-            let thumb = tab.orig_path.clone().or_else(|| tab.preview_path.clone());
+            let thumb = tab.preview_path.clone().or_else(|| tab.orig_path.clone());
             let short_title: String = tab.pin.display_title(true).chars().take(16).collect();
 
             div()

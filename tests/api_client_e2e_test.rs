@@ -23,20 +23,7 @@ fn temp_cache(name: &str) -> (AppCache, PathBuf) {
         std::process::id(),
         nanos
     ));
-    let cred_dir = root.join("cred");
-    let feeds_dir = root.join("feeds");
-    let images_dir = root.join("images");
-    std::fs::create_dir_all(&cred_dir).unwrap();
-    std::fs::create_dir_all(&feeds_dir).unwrap();
-    std::fs::create_dir_all(&images_dir).unwrap();
-    (
-        AppCache {
-            cred_dir,
-            feeds_dir,
-            images_dir,
-        },
-        root,
-    )
+    (AppCache::with_root(&root), root)
 }
 
 fn sample_pin(id: &str, title: &str) -> PinData {

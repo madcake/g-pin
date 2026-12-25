@@ -2,7 +2,7 @@ pub mod boards;
 pub mod mutations;
 pub mod parser;
 
-use crate::cache::AppCache;
+use crate::cache::{AppCache, CacheBucket};
 use anyhow::Result;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, COOKIE, ORIGIN, REFERER, USER_AGENT};
 use std::collections::HashMap;
@@ -22,8 +22,9 @@ pub const DEFAULT_MAX_CONCURRENT_IMAGES: usize = 8;
 
 const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
+pub(crate) type InFlightImageKey = (CacheBucket, String);
 pub(crate) type InFlightImageSender = broadcast::Sender<Result<PathBuf, String>>;
-pub(crate) type InFlightImageMap = HashMap<String, InFlightImageSender>;
+pub(crate) type InFlightImageMap = HashMap<InFlightImageKey, InFlightImageSender>;
 
 #[derive(Clone)]
 pub struct PinterestClient {

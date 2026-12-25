@@ -1,4 +1,8 @@
-use super::{DEFAULT_MAX_CONCURRENT_IMAGES, InFlightImageMap, InFlightImageSender, PinterestClient};
+use super::{
+    DEFAULT_MAX_CONCURRENT_IMAGES, InFlightImageKey, InFlightImageMap, InFlightImageSender,
+    PinterestClient,
+};
+use crate::cache::CacheBucket;
 use crate::models::PinData;
 use anyhow::{Result, anyhow};
 use serde_json::json;
@@ -94,7 +98,7 @@ fn temp_part_path(dest: &Path) -> PathBuf {
 }
 
 struct InFlightGuard {
-    url: String,
+    key: InFlightImageKey,
     map: Arc<Mutex<InFlightImageMap>>,
     tx: Option<InFlightImageSender>,
 }
@@ -103,7 +107,7 @@ impl InFlightGuard {
     async fn finish(mut self, result: Result<PathBuf, String>) {
         if let Some(tx) = self.tx.take() {
             let mut guard = self.map.lock().await;
-            guard.remove(&self.url);
+            guard.remove(&self.key);
             drop(guard);
             let _ = tx.send(result);
         }
@@ -113,10 +117,10 @@ impl InFlightGuard {
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
         if let Some(tx) = self.tx.take() {
-            let url = self.url.clone();
+            let key = self.key.clone();
             let map = Arc::clone(&self.map);
             let removed = if let Ok(mut guard) = map.try_lock() {
-                guard.remove(&url);
+                guard.remove(&key);
                 true
             } else {
                 false
@@ -126,7 +130,7 @@ impl Drop for InFlightGuard {
             } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn(async move {
                     let mut guard = map.lock().await;
-                    guard.remove(&url);
+                    guard.remove(&key);
                     drop(guard);
                     let _ = tx.send(Err("Загрузка отменена".to_string()));
                 });
@@ -295,8 +299,13 @@ impl PinterestClient {
     }
 
     pub async fn download_cached_image(&self, url: &str) -> Result<PathBuf> {
+        self.download_cached_image_in(CacheBucket::General, url)
+            .await
+    }
+
+    pub async fn download_cached_image_in(&self, bucket: CacheBucket, url: &str) -> Result<PathBuf> {
         let client = self.clone();
-        self.download_cached_image_with(url, move |u| async move {
+        self.download_cached_image_in_with(bucket, url, move |u| async move {
             client.fetch_image_bytes(&u).await
         })
         .await
@@ -313,13 +322,43 @@ impl PinterestClient {
         F: FnOnce(String) -> Fut,
         Fut: Future<Output = Result<Vec<u8>>>,
     {
+        self.download_cached_image_in_with(CacheBucket::General, url, fetcher)
+            .await
+    }
+
+    pub async fn download_cached_image_in_with<F, Fut>(
+        &self,
+        bucket: CacheBucket,
+        url: &str,
+        fetcher: F,
+    ) -> Result<PathBuf>
+    where
+        F: FnOnce(String) -> Fut,
+        Fut: Future<Output = Result<Vec<u8>>>,
+    {
         if url.trim().is_empty() {
             return Err(anyhow!("Пустой URL изображения"));
         }
 
-        let path = self.cache.image_path_for_url(url);
+        let path = self.cache.image_path_for_url_in(bucket, url);
         if is_valid_cached_file(&path).await {
+            self.cache.touch_cached_file(&path);
             return Ok(path);
+        }
+
+        match bucket {
+            CacheBucket::BoardPins => {
+                if let Some(promoted) = self.cache.promote_image_to_board_pins(url) {
+                    return Ok(promoted);
+                }
+            }
+            CacheBucket::General => {
+                let board_path = self.cache.image_path_for_url_in(CacheBucket::BoardPins, url);
+                if is_valid_cached_file(&board_path).await {
+                    self.cache.touch_cached_file(&board_path);
+                    return Ok(board_path);
+                }
+            }
         }
 
         enum Role {
@@ -327,18 +366,20 @@ impl PinterestClient {
             Follower(broadcast::Receiver<Result<PathBuf, String>>),
         }
 
+        let key = (bucket, url.to_string());
         let role = {
             let mut guard = self.in_flight_images.lock().await;
             if is_valid_cached_file(&path).await {
+                self.cache.touch_cached_file(&path);
                 return Ok(path);
             }
-            if let Some(existing_tx) = guard.get(url) {
+            if let Some(existing_tx) = guard.get(&key) {
                 Role::Follower(existing_tx.subscribe())
             } else {
                 let (tx, _rx) = broadcast::channel(1);
-                guard.insert(url.to_string(), tx.clone());
+                guard.insert(key.clone(), tx.clone());
                 Role::Leader(InFlightGuard {
-                    url: url.to_string(),
+                    key,
                     map: Arc::clone(&self.in_flight_images),
                     tx: Some(tx),
                 })
@@ -372,6 +413,13 @@ impl PinterestClient {
                         let _ = tokio::fs::remove_file(&tmp_path).await;
                         return Err(e.into());
                     }
+                    let cache = self.cache.clone();
+                    let saved_path = path.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        cache.touch_cached_file(&saved_path);
+                        cache.enforce_image_limits(bucket, Some(&saved_path));
+                    })
+                    .await;
                     Ok(path.clone())
                 }
                 .await;
@@ -392,8 +440,25 @@ impl PinterestClient {
     }
 
     pub async fn download_pin_previews(&self, pins: Vec<PinData>) -> Vec<(PinData, Option<PathBuf>)> {
+        self.download_pin_previews_in(CacheBucket::General, pins).await
+    }
+
+    pub async fn download_board_pin_previews(
+        &self,
+        pins: Vec<PinData>,
+    ) -> Vec<(PinData, Option<PathBuf>)> {
+        self.download_pin_previews_in(CacheBucket::BoardPins, pins)
+            .await
+    }
+
+    pub async fn download_pin_previews_in(
+        &self,
+        bucket: CacheBucket,
+        pins: Vec<PinData>,
+    ) -> Vec<(PinData, Option<PathBuf>)> {
         let client = self.clone();
-        self.download_pin_previews_with(
+        self.download_pin_previews_in_with(
+            bucket,
             pins,
             DEFAULT_MAX_CONCURRENT_IMAGES,
             move |url| {
@@ -406,6 +471,21 @@ impl PinterestClient {
 
     pub async fn download_pin_previews_with<F, Fut>(
         &self,
+        pins: Vec<PinData>,
+        max_concurrent: usize,
+        fetcher: F,
+    ) -> Vec<(PinData, Option<PathBuf>)>
+    where
+        F: Fn(String) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Vec<u8>>> + Send + 'static,
+    {
+        self.download_pin_previews_in_with(CacheBucket::General, pins, max_concurrent, fetcher)
+            .await
+    }
+
+    pub async fn download_pin_previews_in_with<F, Fut>(
+        &self,
+        bucket: CacheBucket,
         pins: Vec<PinData>,
         max_concurrent: usize,
         fetcher: F,
@@ -434,7 +514,9 @@ impl PinterestClient {
                         let url = pin.preview_url.clone();
                         let fetcher_inner = Arc::clone(&fetcher);
                         client
-                            .download_cached_image_with(&url, move |u| fetcher_inner(u))
+                            .download_cached_image_in_with(bucket, &url, move |u| {
+                                fetcher_inner(u)
+                            })
                             .await
                             .ok()
                     }

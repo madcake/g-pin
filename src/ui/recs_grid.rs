@@ -212,6 +212,7 @@ pub fn render_recs_section(tab: &OpenPinTab, cx: &mut Context<PinterestApp>) -> 
                                                     state.open_pin_in_tab(
                                                         click_pin.clone(),
                                                         click_path.clone(),
+                                                        false,
                                                         cx,
                                                     );
                                                 }),

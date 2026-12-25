@@ -1,5 +1,5 @@
 use super::{PinterestApp, RepinFeedback};
-use crate::models::Board;
+use crate::models::{Board, FeedType};
 use gpui_kit::*;
 
 pub fn validate_new_pin_image_url(image_url: &str) -> std::result::Result<String, &'static str> {
@@ -41,6 +41,17 @@ pub fn format_repin_result(
             message: format!("{}", e),
         },
     }
+}
+
+pub fn should_refresh_feed_after_repin(
+    repin_succeeded: bool,
+    selected_board_id: Option<&str>,
+    feed_type: FeedType,
+    target_board_id: &str,
+) -> bool {
+    repin_succeeded
+        && feed_type == FeedType::BoardPins
+        && selected_board_id == Some(target_board_id)
 }
 
 impl PinterestApp {
@@ -101,6 +112,29 @@ impl PinterestApp {
                 s.repinning_pin_id = None;
                 s.status_text = feedback.message.clone();
                 s.repin_feedback = Some(feedback);
+                if outcome.is_ok() {
+                    if let Some(tab) = s.open_tabs.iter_mut().find(|t| t.pin.id == pin_id) {
+                        tab.is_board_pin = true;
+                        if let Some(promoted_preview) =
+                            s.cache.promote_image_to_board_pins(&tab.pin.preview_url)
+                        {
+                            tab.preview_path = Some(promoted_preview);
+                        }
+                        if let Some(promoted_orig) =
+                            s.cache.promote_image_to_board_pins(&tab.pin.orig_url)
+                        {
+                            tab.orig_path = Some(promoted_orig);
+                        }
+                    }
+                }
+                if should_refresh_feed_after_repin(
+                    outcome.is_ok(),
+                    s.selected_board_id.as_deref(),
+                    s.feed_type,
+                    &board_id,
+                ) {
+                    s.start_new_feed(true, cx);
+                }
                 cx.notify();
             });
         })

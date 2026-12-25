@@ -1,4 +1,5 @@
 use super::PinterestApp;
+use crate::cache::CacheBucket;
 use crate::models::{OpenPinTab, PinData, PinRecsSource};
 use crate::ui::recs_grid::{RECS_GRID_COLS, build_recs_grid_areas};
 use gpui_kit::component::grid_layout::GridLayoutState;
@@ -189,6 +190,7 @@ impl PinterestApp {
             if self.open_tabs.iter().any(|t| t.pin.id == pin.id) {
                 continue;
             }
+            let is_board_pin = self.cache.is_board_pin_cached(&pin);
             let preview_path = self.cache.existing_cached_image(&pin.preview_url);
             let orig_path = if !pin.orig_url.trim().is_empty() {
                 self.cache.existing_cached_image(&pin.orig_url)
@@ -215,6 +217,7 @@ impl PinterestApp {
 
             self.open_tabs.push(OpenPinTab {
                 pin,
+                is_board_pin,
                 preview_path,
                 orig_path,
                 image_size,
@@ -248,6 +251,11 @@ impl PinterestApp {
 
         let pin = tab.pin.clone();
         let pin_id = pin.id.clone();
+        let orig_bucket = if tab.is_board_pin {
+            CacheBucket::BoardPins
+        } else {
+            CacheBucket::General
+        };
         let needs_orig = tab.orig_path.is_none()
             && !tab.is_loading_orig
             && !should_reuse_preview_as_original(&pin, tab.preview_path.as_ref());
@@ -263,7 +271,10 @@ impl PinterestApp {
             cx.spawn(async move |this, cx| {
                 let orig_res = rt_orig
                     .spawn(async move {
-                        let path = client_orig.download_cached_image(&orig_url).await.ok()?;
+                        let path = client_orig
+                            .download_cached_image_in(orig_bucket, &orig_url)
+                            .await
+                            .ok()?;
                         let dims = image::image_dimensions(&path).ok();
                         Some((path, dims))
                     })
@@ -357,21 +368,51 @@ impl PinterestApp {
         &mut self,
         pin: PinData,
         preview_path: Option<PathBuf>,
+        is_board_pin: bool,
         cx: &mut Context<Self>,
     ) {
         if let Some(pos) = self.open_tabs.iter().position(|t| t.pin.id == pin.id) {
+            if is_board_pin {
+                self.open_tabs[pos].is_board_pin = true;
+            }
             self.set_active_tab(pos, cx);
             return;
         }
 
-        let reuse_preview_as_orig = should_reuse_preview_as_original(&pin, preview_path.as_ref());
-        let initial_orig_path = if reuse_preview_as_orig {
-            preview_path.clone()
+        let orig_bucket = if is_board_pin {
+            CacheBucket::BoardPins
+        } else {
+            CacheBucket::General
+        };
+        let preview_path = if is_board_pin {
+            self.cache
+                .promote_image_to_board_pins(&pin.preview_url)
+                .or(preview_path)
+        } else {
+            preview_path
+        };
+        let cached_orig_path = if !pin.orig_url.trim().is_empty() {
+            if is_board_pin {
+                self.cache.promote_image_to_board_pins(&pin.orig_url)
+            } else {
+                self.cache.existing_cached_image(&pin.orig_url)
+            }
         } else {
             None
         };
-        let initial_size = preview_path
+        let reuse_preview_as_orig = cached_orig_path.is_none()
+            && should_reuse_preview_as_original(&pin, preview_path.as_ref());
+        let initial_orig_path = cached_orig_path.or_else(|| {
+            if reuse_preview_as_orig {
+                preview_path.clone()
+            } else {
+                None
+            }
+        });
+        let needs_orig_download = initial_orig_path.is_none();
+        let initial_size = initial_orig_path
             .as_ref()
+            .or(preview_path.as_ref())
             .and_then(|p| image::image_dimensions(p).ok());
         let recs_grid_state = cx.new(|cx| {
             GridLayoutState::new(cx)
@@ -382,10 +423,11 @@ impl PinterestApp {
 
         self.open_tabs.push(OpenPinTab {
             pin: pin.clone(),
+            is_board_pin,
             preview_path,
             orig_path: initial_orig_path,
             image_size: initial_size,
-            is_loading_orig: !reuse_preview_as_orig,
+            is_loading_orig: needs_orig_download,
             zoom: 1.0,
             pan_x: 0.0,
             pan_y: 0.0,
@@ -412,7 +454,7 @@ impl PinterestApp {
         let pin_for_recs = pin.clone();
         let pin_id_recs = pin.id.clone();
 
-        if !reuse_preview_as_orig {
+        if needs_orig_download {
             let client_orig = client.clone();
             let rt_orig = rt.clone();
             let pin_id_orig = pin.id;
@@ -421,7 +463,10 @@ impl PinterestApp {
             cx.spawn(async move |this, cx| {
                 let orig_res = rt_orig
                     .spawn(async move {
-                        let path = client_orig.download_cached_image(&orig_url).await.ok()?;
+                        let path = client_orig
+                            .download_cached_image_in(orig_bucket, &orig_url)
+                            .await
+                            .ok()?;
                         let dims = image::image_dimensions(&path).ok();
                         Some((path, dims))
                     })

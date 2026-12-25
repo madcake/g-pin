@@ -1,4 +1,5 @@
 use super::PinterestApp;
+use crate::cache::CacheBucket;
 use crate::models::FeedType;
 use crate::ui::feed_delegate::FeedItemEntry;
 use gpui_kit::*;
@@ -35,6 +36,8 @@ impl PinterestApp {
             self.cache.clear_feed(&board.id, self.feed_type.as_str());
         }
 
+        self.feed_generation = self.feed_generation.wrapping_add(1);
+        self.is_loading_feed = false;
         self.feed_items.clear();
         self.selected_feed_idx = None;
         self.current_bookmark = None;
@@ -58,6 +61,11 @@ impl PinterestApp {
         cx.notify();
 
         let feed_type = self.feed_type;
+        let feed_generation = self.feed_generation;
+        let image_bucket = match feed_type {
+            FeedType::BoardPins => CacheBucket::BoardPins,
+            FeedType::Recommendations => CacheBucket::General,
+        };
         let cache = self.cache.clone();
         let offset = self.cache_offset;
         let bookmark = self.current_bookmark.clone();
@@ -71,7 +79,7 @@ impl PinterestApp {
                         let end = (offset + 25).min(cached.len());
                         let batch = cached[offset..end].to_vec();
                         let loaded = client
-                            .download_pin_previews(batch)
+                            .download_pin_previews_in(image_bucket, batch)
                             .await
                             .into_iter()
                             .map(|(pin, path)| FeedItemEntry::from_pin(pin, path))
@@ -94,7 +102,7 @@ impl PinterestApp {
                     cache.append_feed(&board.id, feed_type.as_str(), &pins);
                     let has_more = next_bm.is_some() && !pins.is_empty();
                     let loaded: Vec<FeedItemEntry> = client
-                        .download_pin_previews(pins)
+                        .download_pin_previews_in(image_bucket, pins)
                         .await
                         .into_iter()
                         .map(|(pin, path)| FeedItemEntry::from_pin(pin, path))
@@ -105,6 +113,9 @@ impl PinterestApp {
                 .await;
 
             let _ = this.update(cx, |state, cx| {
+                if state.feed_generation != feed_generation {
+                    return;
+                }
                 state.is_loading_feed = false;
                 match task_res {
                     Ok(Ok((items, next_bm, new_offset, has_more))) => {
@@ -138,6 +149,7 @@ impl PinterestApp {
         self.feed_scroll_handle
             .scroll_to_item(next, ScrollStrategy::Center);
         let entry = self.feed_items[next].clone();
-        self.open_pin_in_tab(entry.pin, entry.preview_path, cx);
+        let is_board_pin = self.feed_type == FeedType::BoardPins;
+        self.open_pin_in_tab(entry.pin, entry.preview_path, is_board_pin, cx);
     }
 }

@@ -79,6 +79,7 @@ pub struct SavedAppState {
 #[derive(Clone, Debug)]
 pub struct OpenPinTab {
     pub pin: PinData,
+    pub is_board_pin: bool,
     pub preview_path: Option<PathBuf>,
     pub orig_path: Option<PathBuf>,
     pub image_size: Option<(u32, u32)>,

@@ -24,7 +24,7 @@ Fast, GPU-accelerated desktop client for browsing Pinterest boards, exploring re
   - `Cmd+Q` / `Ctrl+Q` — quit
 - **Local Caching & Session Persistence**:
   - Singleflight in-flight image deduplication + bounded concurrent preview fetching (`cache/images/`).
-  - Feed and session/app state persistence (`cache/feeds/`, `cred_root/rust_session.json`, `cred_root/app_state.json`) restoring selected board, open pin tabs, active pin, and save dialog directory across restarts.
+  - Bounded LRU-evicting disk cache with dedicated separate storage for board pins (`cache/board_pins/feeds/`, `cache/board_pins/images/`) isolated from recommendation feeds/images (`cache/feeds/`, `cache/images/`), plus session/app state persistence (`cred_root/rust_session.json`, `cred_root/app_state.json`).
 - **Cross-Platform Desktop Support**:
   - Native macOS Dock icon + `.app` bundle metadata and Windows `.exe` embedded `.ico` resource built via GitHub Actions for macOS (`arm64`, `x86_64`) and Windows (`x86_64`).
 

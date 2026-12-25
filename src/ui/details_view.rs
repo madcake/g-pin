@@ -6,7 +6,11 @@ use crate::state::PinterestApp;
 use gpui_kit::component::*;
 use gpui_kit::*;
 
-pub fn render_details_panel(app: &PinterestApp, cx: &mut Context<PinterestApp>) -> impl IntoElement {
+pub fn render_details_panel(
+    app: &PinterestApp,
+    window: &mut Window,
+    cx: &mut Context<PinterestApp>,
+) -> impl IntoElement {
     let active_idx = app.active_tab_idx.unwrap_or(0);
 
     div()
@@ -24,7 +28,7 @@ pub fn render_details_panel(app: &PinterestApp, cx: &mut Context<PinterestApp>) 
                 .overflow_y_scroll()
                 .p_4()
                 .gap_3()
-                .child(render_zoom_viewer(&tab, cx))
+                .child(render_zoom_viewer(&tab, window, cx))
                 .child(render_pin_actions_and_meta(app, &tab, cx))
                 .child(render_recs_section(&tab, cx))
                 .into_any_element()

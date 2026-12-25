@@ -61,6 +61,8 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
     for required in [
         "macos-latest",
         "windows-latest",
+        "actions/checkout@v6",
+        "actions/upload-artifact@v7",
         "Swatinem/rust-cache@v2",
         "cargo test",
         "cargo clippy",
@@ -81,6 +83,9 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
     for required in [
         "types: [closed]",
         "github.event.pull_request.merged == true",
+        "actions/checkout@v6",
+        "actions/upload-artifact@v7",
+        "actions/download-artifact@v7",
         "Swatinem/rust-cache@v2",
         "cargo test --locked",
         "aarch64-apple-darwin",
@@ -99,6 +104,9 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
     for required in [
         "tags: [\"v*\"]",
         "contents: write",
+        "actions/checkout@v6",
+        "actions/upload-artifact@v7",
+        "actions/download-artifact@v7",
         "Swatinem/rust-cache@v2",
         "aarch64-apple-darwin",
         "x86_64-apple-darwin",
@@ -112,5 +120,23 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
             release_workflow.contains(required),
             "Release workflow must contain {required}"
         );
+    }
+
+    for (name, workflow) in [
+        ("ci.yml", &ci_workflow),
+        ("pr-merge.yml", &pr_merge_workflow),
+        ("release.yml", &release_workflow),
+    ] {
+        for deprecated in [
+            "actions/checkout@v4",
+            "actions/cache@v4",
+            "actions/upload-artifact@v4",
+            "actions/download-artifact@v4",
+        ] {
+            assert!(
+                !workflow.contains(deprecated),
+                "{name} must not use Node 20 action {deprecated}"
+            );
+        }
     }
 }

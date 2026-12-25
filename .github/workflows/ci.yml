@@ -25,7 +25,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -61,7 +61,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install Rust toolchain (${{ matrix.target }})
         uses: dtolnay/rust-toolchain@stable
@@ -89,7 +89,7 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "dist/grab-pinterest-macos-${{ matrix.arch }}.zip"
 
       - name: Upload macOS artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: grab-pinterest-macos-${{ matrix.arch }}
           path: dist/grab-pinterest-macos-${{ matrix.arch }}.zip
@@ -101,7 +101,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install Rust toolchain (x86_64-pc-windows-msvc)
         uses: dtolnay/rust-toolchain@stable
@@ -124,7 +124,7 @@ jobs:
           Compress-Archive -Path "dist\grab-pinterest-windows-x86_64" -DestinationPath "dist\grab-pinterest-windows-x86_64.zip" -Force
 
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: grab-pinterest-windows-x86_64
           path: dist/grab-pinterest-windows-x86_64.zip

@@ -32,7 +32,7 @@ jobs:
 
     steps:
       - name: Checkout merged base branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ github.base_ref }}
 
@@ -71,7 +71,7 @@ jobs:
 
     steps:
       - name: Checkout merged base branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ github.base_ref }}
 
@@ -101,7 +101,7 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "dist/grab-pinterest-macos-${{ matrix.arch }}.zip"
 
       - name: Upload macOS artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pr-${{ github.event.pull_request.number }}-macos-${{ matrix.arch }}
           path: dist/grab-pinterest-macos-${{ matrix.arch }}.zip
@@ -114,7 +114,7 @@ jobs:
 
     steps:
       - name: Checkout merged base branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ github.base_ref }}
 
@@ -139,7 +139,7 @@ jobs:
           Compress-Archive -Path "dist\grab-pinterest-windows-x86_64" -DestinationPath "dist\grab-pinterest-windows-x86_64.zip" -Force
 
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pr-${{ github.event.pull_request.number }}-windows-x86_64
           path: dist/grab-pinterest-windows-x86_64.zip
@@ -152,7 +152,7 @@ jobs:
 
     steps:
       - name: Download merged PR artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           path: merged-artifacts
           merge-multiple: true

@@ -1,4 +1,4 @@
-use crate::models::PinData;
+use crate::models::{FeedType, PinData};
 use crate::state::PinterestApp;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::*;
@@ -170,9 +170,12 @@ pub fn render_feed_virtual_list(
                                             MouseButton::Left,
                                             cx.listener(move |state, _, _, cx| {
                                                 state.selected_feed_idx = Some(idx);
+                                                let is_board_pin =
+                                                    state.feed_type == FeedType::BoardPins;
                                                 state.open_pin_in_tab(
                                                     pin.clone(),
                                                     click_path.clone(),
+                                                    is_board_pin,
                                                     cx,
                                                 );
                                             }),

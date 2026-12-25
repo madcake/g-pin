@@ -1,5 +1,5 @@
 use grab_pinterest::api::{DEFAULT_MAX_CONCURRENT_IMAGES, PinterestClient};
-use grab_pinterest::cache::AppCache;
+use grab_pinterest::cache::{AppCache, CacheBucket, CacheLimits};
 use grab_pinterest::models::PinData;
 use grab_pinterest::state::tabs::should_reuse_preview_as_original;
 use serde_json::{Value, json};
@@ -20,20 +20,7 @@ fn temp_cache(name: &str) -> (AppCache, PathBuf) {
         std::process::id(),
         nanos
     ));
-    let cred_dir = root.join("cred");
-    let feeds_dir = root.join("feeds");
-    let images_dir = root.join("images");
-    std::fs::create_dir_all(&cred_dir).unwrap();
-    std::fs::create_dir_all(&feeds_dir).unwrap();
-    std::fs::create_dir_all(&images_dir).unwrap();
-    (
-        AppCache {
-            cred_dir,
-            feeds_dir,
-            images_dir,
-        },
-        root,
-    )
+    (AppCache::with_root(&root), root)
 }
 
 fn sample_pin(id: &str, preview_url: &str, orig_url: &str) -> PinData {
@@ -358,6 +345,73 @@ fn append_feed_cache_dedupes_idempotently() {
     assert_eq!(loaded.len(), 2);
     assert_eq!(loaded[0].id, "1");
     assert_eq!(loaded[1].id, "2");
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn board_pin_previews_save_separately_and_general_eviction_does_not_remove_them() {
+    let limits = CacheLimits {
+        max_general_images_bytes: 1200,
+        max_general_images_count: 2,
+        max_board_images_bytes: 4000,
+        max_board_images_count: 4,
+        ..CacheLimits::default()
+    };
+    let (mut cache, root) = temp_cache("board_vs_general_evict");
+    cache = cache.with_limits(limits);
+
+    let client = PinterestClient::new("alice".into(), "csrftoken=1".into(), cache.clone()).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    // Пины доски сохраняются в отдельную директорию board_images_dir
+    let board_pins = vec![
+        sample_pin("b1", "https://i.pinimg.com/474x/board_1.jpg", ""),
+        sample_pin("b2", "https://i.pinimg.com/474x/board_2.jpg", ""),
+    ];
+    let board_results = rt.block_on(client.download_pin_previews_in_with(
+        CacheBucket::BoardPins,
+        board_pins,
+        2,
+        |_| async { Ok(vec![0x11u8; 400]) },
+    ));
+    assert_eq!(board_results.len(), 2);
+    for (_, path) in &board_results {
+        let p = path.as_ref().unwrap();
+        assert_eq!(p.parent(), Some(cache.board_images_dir.as_path()));
+    }
+
+    // Рекомендации сохраняются в общий images_dir и вытесняют только общий кэш (лимит 2 файла)
+    let rec_pins = vec![
+        sample_pin("r1", "https://i.pinimg.com/474x/rec_1.jpg", ""),
+        sample_pin("r2", "https://i.pinimg.com/474x/rec_2.jpg", ""),
+        sample_pin("r3", "https://i.pinimg.com/474x/rec_3.jpg", ""),
+        sample_pin("r4", "https://i.pinimg.com/474x/rec_4.jpg", ""),
+    ];
+    let rec_results = rt.block_on(client.download_pin_previews_in_with(
+        CacheBucket::General,
+        rec_pins,
+        1,
+        |_| async { Ok(vec![0x22u8; 400]) },
+    ));
+    assert_eq!(rec_results.len(), 4);
+    assert!(cache.dir_stats(&cache.images_dir).files <= 2);
+
+    // Оба пина доски остались нетронутыми
+    assert_eq!(cache.dir_stats(&cache.board_images_dir).files, 2);
+    assert!(
+        cache
+            .existing_cached_image_in(CacheBucket::BoardPins, "https://i.pinimg.com/474x/board_1.jpg")
+            .is_some()
+    );
+    assert!(
+        cache
+            .existing_cached_image_in(CacheBucket::BoardPins, "https://i.pinimg.com/474x/board_2.jpg")
+            .is_some()
+    );
 
     let _ = std::fs::remove_dir_all(root);
 }

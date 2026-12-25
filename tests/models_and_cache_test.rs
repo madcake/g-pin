@@ -1,9 +1,10 @@
-use grab_pinterest::cache::AppCache;
+use grab_pinterest::cache::{AppCache, CacheBucket, CacheLimits};
 use grab_pinterest::models::{FeedType, PinData, SavedAppState};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 fn temp_cache(name: &str) -> (AppCache, PathBuf) {
-    let nanos = std::time::SystemTime::now()
+    let nanos = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
@@ -13,20 +14,13 @@ fn temp_cache(name: &str) -> (AppCache, PathBuf) {
         std::process::id(),
         nanos
     ));
-    let cred_dir = root.join("cred");
-    let feeds_dir = root.join("feeds");
-    let images_dir = root.join("images");
-    std::fs::create_dir_all(&cred_dir).unwrap();
-    std::fs::create_dir_all(&feeds_dir).unwrap();
-    std::fs::create_dir_all(&images_dir).unwrap();
-    (
-        AppCache {
-            cred_dir,
-            feeds_dir,
-            images_dir,
-        },
-        root,
-    )
+    (AppCache::with_root(&root), root)
+}
+
+fn set_mtime_secs_ago(path: &Path, secs_ago: u64) {
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    let ts = SystemTime::now() - Duration::from_secs(secs_ago);
+    file.set_modified(ts).unwrap();
 }
 
 fn make_pin(id: &str, title: &str, description: &str, board: &str, author: &str) -> PinData {
@@ -123,8 +117,9 @@ fn feed_cache_sanitizes_ids_handles_empty_corrupt_and_clears_selectively() {
     cache.append_feed("../board/42", "pins", &[p1.clone(), p2.clone()]);
     cache.append_feed("../board/42", "recs", std::slice::from_ref(&p3));
 
-    // Путь должен быть строго внутри feeds_dir с очищенным board_id ("board42_pins.json")
-    assert!(cache.feeds_dir.join("board42_pins.json").is_file());
+    // Пины досок сохраняются отдельно в board_feeds_dir, а рекомендации — в feeds_dir
+    assert!(cache.board_feeds_dir.join("board42_pins.json").is_file());
+    assert!(!cache.feeds_dir.join("board42_pins.json").is_file());
     assert!(cache.feeds_dir.join("board42_recs.json").is_file());
 
     assert_eq!(cache.load_feed("../board/42", "pins"), vec![p1, p2]);
@@ -136,8 +131,118 @@ fn feed_cache_sanitizes_ids_handles_empty_corrupt_and_clears_selectively() {
     assert_eq!(cache.load_feed("../board/42", "recs"), vec![p3]);
 
     // Повреждённый JSON возвращается как пустой вектор
-    std::fs::write(cache.feeds_dir.join("board42_pins.json"), "broken").unwrap();
+    std::fs::write(cache.board_feeds_dir.join("board42_pins.json"), "broken").unwrap();
     assert!(cache.load_feed("../board/42", "pins").is_empty());
+
+    // Легаси-файл pins из feeds_dir мигрируется в board_feeds_dir при загрузке
+    let p_legacy = make_pin("99", "Legacy", "", "B", "A");
+    std::fs::write(
+        cache.feeds_dir.join("board77_pins.json"),
+        serde_json::to_string(&vec![p_legacy.clone()]).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cache.load_feed("board77", "pins"), vec![p_legacy]);
+    assert!(cache.board_feeds_dir.join("board77_pins.json").is_file());
+    assert!(!cache.feeds_dir.join("board77_pins.json").is_file());
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn cache_enforces_size_and_count_limits_with_lru_eviction_and_separate_board_bucket() {
+    let (mut cache, root) = temp_cache("eviction");
+    cache = cache.with_limits(CacheLimits {
+        max_general_images_bytes: 1000,
+        max_general_images_count: 3,
+        max_general_feeds_bytes: 10_000,
+        max_general_feeds_count: 2,
+        max_board_images_bytes: 900,
+        max_board_images_count: 2,
+        max_board_feeds_bytes: 10_000,
+        max_board_feeds_count: 2,
+        max_pins_per_feed: 2,
+        max_pins_per_board_feed: 3,
+    });
+
+    // 1. Вытеснение изображений по LRU и размеру в общем кэше
+    let u1 = "https://i.pinimg.com/474x/lru_1.jpg";
+    let u2 = "https://i.pinimg.com/474x/lru_2.jpg";
+    let u3 = "https://i.pinimg.com/474x/lru_3.jpg";
+    let u4 = "https://i.pinimg.com/474x/lru_4.jpg";
+
+    let p1 = cache.image_path_for_url_in(CacheBucket::General, u1);
+    let p2 = cache.image_path_for_url_in(CacheBucket::General, u2);
+    let p3 = cache.image_path_for_url_in(CacheBucket::General, u3);
+    let p4 = cache.image_path_for_url_in(CacheBucket::General, u4);
+
+    std::fs::write(&p1, vec![1u8; 400]).unwrap();
+    std::fs::write(&p2, vec![2u8; 400]).unwrap();
+    std::fs::write(&p3, vec![3u8; 400]).unwrap();
+    set_mtime_secs_ago(&p1, 120);
+    set_mtime_secs_ago(&p2, 90);
+    set_mtime_secs_ago(&p3, 60);
+
+    // Обращение к u1 обновляет mtime (делает его свежее, чем u2 и u3)
+    assert_eq!(cache.existing_cached_image_in(CacheBucket::General, u1), Some(p1.clone()));
+
+    // Добавляем u4 (400 байт). Итого было бы 1600 > 1000 байт и 4 > 3 файлов.
+    // Должны вытесниться самые старые u2 и u3, чтобы осталось <= 1000 байт (u1 + u4 = 800 байт).
+    std::fs::write(&p4, vec![4u8; 400]).unwrap();
+    let report = cache.enforce_image_limits(CacheBucket::General, Some(&p4));
+    assert_eq!(report.evicted_files, 2);
+    assert!(p1.is_file());
+    assert!(!p2.is_file());
+    assert!(!p3.is_file());
+    assert!(p4.is_file());
+
+    // 2. Раздельный кэш пинов досок имеет собственные файлы и лимиты и не вытесняется общим кэшем
+    let bu1 = "https://i.pinimg.com/originals/b_1.jpg";
+    let bu2 = "https://i.pinimg.com/originals/b_2.jpg";
+    let bu3 = "https://i.pinimg.com/originals/b_3.jpg";
+    let bp1 = cache.image_path_for_url_in(CacheBucket::BoardPins, bu1);
+    let bp2 = cache.image_path_for_url_in(CacheBucket::BoardPins, bu2);
+    let bp3 = cache.image_path_for_url_in(CacheBucket::BoardPins, bu3);
+
+    std::fs::write(&bp1, vec![5u8; 400]).unwrap();
+    std::fs::write(&bp2, vec![6u8; 400]).unwrap();
+    set_mtime_secs_ago(&bp1, 100);
+    set_mtime_secs_ago(&bp2, 50);
+
+    // Повторное вытеснение в General не трогает BoardPins
+    cache.enforce_image_limits(CacheBucket::General, None);
+    assert!(bp1.is_file() && bp2.is_file());
+
+    // Перенос изображения из общего кэша в кэш досок при сохранении пина
+    let promoted = cache.promote_image_to_board_pins(u1).unwrap();
+    assert_eq!(promoted.parent(), Some(cache.board_images_dir.as_path()));
+    assert!(!p1.exists());
+
+    // Добавление 3-го файла в BoardPins вытесняет самый старый bp1 (лимит 900 байт / 2 файла)
+    std::fs::write(&bp3, vec![7u8; 400]).unwrap();
+    cache.enforce_image_limits(CacheBucket::BoardPins, Some(&bp3));
+    assert!(!bp1.is_file());
+    assert_eq!(cache.dir_stats(&cache.board_images_dir).files, 2);
+
+    // 3. Ограничение числа пинов в одной ленте и вытеснение старых файлов лент
+    let pins: Vec<PinData> = (1..=5)
+        .map(|i| make_pin(&i.to_string(), &format!("P{i}"), "", "B", "A"))
+        .collect();
+    cache.append_feed("b_cap", "recs", &pins);
+    assert_eq!(cache.load_feed("b_cap", "recs").len(), 2);
+
+    cache.append_feed("b_cap", "pins", &pins);
+    assert_eq!(cache.load_feed("b_cap", "pins").len(), 3);
+
+    cache.append_feed("r_old", "recs", &[make_pin("1", "R1", "", "B", "A")]);
+    set_mtime_secs_ago(&cache.feed_path("b_cap", "recs"), 200);
+    set_mtime_secs_ago(&cache.feed_path("r_old", "recs"), 100);
+    cache.append_feed("r_new", "recs", &[make_pin("2", "R2", "", "B", "A")]);
+
+    // max_general_feeds_count = 2 -> самый старый файл b_cap_recs.json вытеснен, board_pins не тронут
+    assert!(!cache.feed_path("b_cap", "recs").is_file());
+    assert!(cache.feed_path("r_old", "recs").is_file());
+    assert!(cache.feed_path("r_new", "recs").is_file());
+    assert!(cache.feed_path("b_cap", "pins").is_file());
 
     let _ = std::fs::remove_dir_all(root);
 }

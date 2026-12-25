@@ -104,6 +104,6 @@ impl Render for PinterestApp {
                     ),
             )
             // Колонка 3: Детали изображения на всю оставшуюся ширину
-            .child(render_details_panel(self, cx))
+            .child(render_details_panel(self, window, cx))
     }
 }
