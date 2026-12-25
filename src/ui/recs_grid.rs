@@ -255,13 +255,16 @@ pub fn render_recs_section(
                                             .border_1()
                                             .border_color(cx.theme().border)
                                             .hover(move |s| s.border_color(hover_border))
-                                            .on_mouse_down(
-                                                MouseButton::Left,
+                                            .on_any_mouse_down(
                                                 move |event: &MouseDownEvent, _, cx| {
+                                                    let Some(mode) =
+                                                        tab_open_mode_for_mouse_down(event)
+                                                    else {
+                                                        return;
+                                                    };
                                                     cx.stop_propagation();
                                                     let pin = click_pin.clone();
                                                     let path = click_path.clone();
-                                                    let mode = tab_open_mode_for_mouse_down(event);
                                                     _ = weak_open.update(cx, |state, cx| {
                                                         state.open_pin_with_mode(
                                                             pin.clone(),

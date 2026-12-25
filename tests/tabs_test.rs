@@ -51,7 +51,17 @@ fn tab_open_mode_distinguishes_single_click_preview_and_double_click_new_tab() {
     };
     assert_eq!(
         tab_open_mode_for_mouse_down(&cmd_click_event),
-        TabOpenMode::NewPinnedTabBackground
+        Some(TabOpenMode::NewPinnedTabBackground)
+    );
+
+    let middle_click_event = gpui_kit::MouseDownEvent {
+        button: gpui_kit::MouseButton::Middle,
+        click_count: 1,
+        ..Default::default()
+    };
+    assert_eq!(
+        tab_open_mode_for_mouse_down(&middle_click_event),
+        Some(TabOpenMode::NewPinnedTabBackground)
     );
 
     let ctrl_click_event = gpui_kit::MouseDownEvent {
@@ -62,11 +72,11 @@ fn tab_open_mode_distinguishes_single_click_preview_and_double_click_new_tab() {
     };
     assert_eq!(
         tab_open_mode_for_mouse_down(&ctrl_click_event),
-        if cfg!(target_os = "macos") {
+        Some(if cfg!(target_os = "macos") {
             TabOpenMode::Preview
         } else {
             TabOpenMode::NewPinnedTabBackground
-        }
+        })
     );
 
     let plain_click_event = gpui_kit::MouseDownEvent {
@@ -76,8 +86,15 @@ fn tab_open_mode_distinguishes_single_click_preview_and_double_click_new_tab() {
     };
     assert_eq!(
         tab_open_mode_for_mouse_down(&plain_click_event),
-        TabOpenMode::Preview
+        Some(TabOpenMode::Preview)
     );
+
+    let right_click_event = gpui_kit::MouseDownEvent {
+        button: gpui_kit::MouseButton::Right,
+        click_count: 1,
+        ..Default::default()
+    };
+    assert_eq!(tab_open_mode_for_mouse_down(&right_click_event), None);
 
     // 1. Нет открытых вкладок -> одиночный клик создаёт preview-таб
     assert_eq!(

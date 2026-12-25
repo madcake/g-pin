@@ -168,16 +168,19 @@ pub fn render_feed_virtual_list(
                                             cx.theme().border
                                         })
                                         .cursor_pointer()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |state, event: &MouseDownEvent, _, cx| {
+                                        .on_any_mouse_down(cx.listener(
+                                            move |state, event: &MouseDownEvent, _, cx| {
+                                                let Some(mode) =
+                                                    tab_open_mode_for_mouse_down(event)
+                                                else {
+                                                    return;
+                                                };
                                                 state.selected_feed_idx = Some(idx);
                                                 let is_board_pin = state.is_selected_board_owned()
                                                     && matches!(
                                                         state.feed_type,
                                                         FeedType::BoardPins | FeedType::SectionPins
                                                     );
-                                                let mode = tab_open_mode_for_mouse_down(event);
                                                 state.open_pin_with_mode(
                                                     pin.clone(),
                                                     click_path.clone(),
@@ -185,8 +188,8 @@ pub fn render_feed_virtual_list(
                                                     mode,
                                                     cx,
                                                 );
-                                            }),
-                                        )
+                                            },
+                                        ))
                                         .child(
                                             div()
                                                 .v_flex()
