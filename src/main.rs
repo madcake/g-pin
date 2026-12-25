@@ -4,6 +4,10 @@ use grab_pinterest::ui::dock_panels::{WORKSPACE_WINDOW_MIN_HEIGHT, WORKSPACE_WIN
 use gpui_kit::*;
 
 fn main() {
+    if let Some(exit_code) = grab_pinterest::auth_webview::maybe_run_webview_auth_subprocess() {
+        std::process::exit(exit_code);
+    }
+
     let rt = Box::leak(Box::new(
         tokio::runtime::Runtime::new().expect("Не удалось запустить Tokio runtime"),
     ));

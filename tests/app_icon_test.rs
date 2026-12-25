@@ -163,6 +163,16 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
         ("pr-merge.yml", &pr_merge_workflow),
         ("release.yml", &release_workflow),
     ] {
+        for webkit_pkg in [
+            "libgtk-3-dev",
+            "libwebkit2gtk-4.1-dev",
+            "libsoup-3.0-dev",
+        ] {
+            assert!(
+                workflow.contains(webkit_pkg),
+                "{name} must install {webkit_pkg} for WebKitGTK WebView auth on Linux"
+            );
+        }
         assert!(
             !workflow.contains("macos-15-intel") && !workflow.contains("x86_64-apple-darwin"),
             "{name} must target only macOS ARM runners (macos-15 / aarch64-apple-darwin)"

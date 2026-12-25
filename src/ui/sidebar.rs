@@ -1,5 +1,8 @@
 use crate::models::BoardsSidebarTab;
 use crate::state::PinterestApp;
+use crate::state::auth::{
+    manual_auth_toggle_label, should_show_auth_form, webview_login_button_label,
+};
 use crate::ui::dock_panels::LEFT_DOCK_MIN_WIDTH;
 use gpui_kit::component::button::*;
 use gpui_kit::component::input::Input;
@@ -22,7 +25,8 @@ pub fn render_sidebar(
         .trim_start_matches('@')
         .to_string();
     let is_logged_in = app.is_authenticated;
-    let show_auth_form = app.is_editing_auth || !is_logged_in;
+    let show_auth_form = should_show_auth_form(is_logged_in, app.is_editing_auth);
+    let is_busy_auth = app.is_logging_in || app.is_webview_login_open;
     let is_following_tab = app.boards_sidebar_tab == BoardsSidebarTab::Following;
     let following_count = app.followed_users.len() + app.followed_boards.len();
     let my_boards_label = if app.boards.is_empty() {
@@ -41,6 +45,8 @@ pub fn render_sidebar(
         "Поиск досок и поддосок..."
     };
 
+    let weak_webview_login = app_entity.downgrade();
+    let weak_toggle_manual = app_entity.downgrade();
     let weak_login = app_entity.downgrade();
     let weak_cancel = app_entity.downgrade();
     let weak_edit = app_entity.downgrade();
@@ -79,7 +85,7 @@ pub fn render_sidebar(
                                         .font_weight(FontWeight::BOLD)
                                         .child("Авторизация Pinterest"),
                                 )
-                                .when(app.is_logging_in, |row| {
+                                .when(is_busy_auth, |row| {
                                     row.child(
                                         div()
                                             .h_flex()
@@ -88,25 +94,58 @@ pub fn render_sidebar(
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
                                             .child(Spinner::new().xsmall())
-                                            .child("Проверка API..."),
+                                            .child(if app.is_webview_login_open {
+                                                "Браузер..."
+                                            } else {
+                                                "Проверка API..."
+                                            }),
                                     )
                                 }),
                         )
-                        .child(Input::new(&app.username_input).small())
-                        .child(Input::new(&app.cookie_input).small())
+                        .child(
+                            Button::new("btn-webview-login")
+                                .primary()
+                                .small()
+                                .label(webview_login_button_label(
+                                    app.is_webview_login_open,
+                                    app.is_logging_in,
+                                ))
+                                .loading(app.is_webview_login_open)
+                                .disabled(app.is_logging_in)
+                                .on_click(move |_, window, cx| {
+                                    _ = weak_webview_login.update(cx, |this, cx| {
+                                        this.open_webview_login(window, cx);
+                                    });
+                                }),
+                        )
                         .child(
                             div()
                                 .h_flex()
                                 .items_center()
+                                .justify_between()
                                 .gap_1()
                                 .child(
+                                    Button::new("btn-toggle-manual-auth")
+                                        .ghost()
+                                        .xsmall()
+                                        .label(manual_auth_toggle_label(app.show_manual_auth))
+                                        .on_click(move |_, _, cx| {
+                                            _ = weak_toggle_manual.update(cx, |this, cx| {
+                                                this.toggle_manual_auth(cx);
+                                            });
+                                        }),
+                                ),
+                        )
+                        .when(app.show_manual_auth, |col| {
+                            col.child(Input::new(&app.username_input).small())
+                                .child(Input::new(&app.cookie_input).small())
+                                .child(
                                     Button::new("btn-sidebar-login")
-                                        .primary()
                                         .small()
                                         .label(if app.is_logging_in {
                                             "Проверка..."
                                         } else {
-                                            "Войти"
+                                            "Войти по Cookie / cURL"
                                         })
                                         .loading(app.is_logging_in)
                                         .disabled(app.is_logging_in)
@@ -116,11 +155,17 @@ pub fn render_sidebar(
                                             });
                                         }),
                                 )
-                                .when(is_logged_in, |row| {
-                                    row.child(
+                        })
+                        .when(is_logged_in, |col| {
+                            col.child(
+                                div()
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
                                         Button::new("btn-cancel-auth")
                                             .ghost()
-                                            .small()
+                                            .xsmall()
                                             .label("Отмена")
                                             .disabled(app.is_logging_in)
                                             .on_click(move |_, _, cx| {
@@ -135,16 +180,16 @@ pub fn render_sidebar(
                                     .child(
                                         Button::new("btn-logout-form")
                                             .ghost()
-                                            .small()
+                                            .xsmall()
                                             .label("Выйти")
                                             .on_click(move |_, window, cx| {
                                                 _ = weak_logout_form.update(cx, |this, cx| {
                                                     this.logout(window, cx);
                                                 });
                                             }),
-                                    )
-                                }),
-                        )
+                                    ),
+                            )
+                        })
                         .when_some(app.auth_error.clone(), |col, err| {
                             col.child(
                                 div()
