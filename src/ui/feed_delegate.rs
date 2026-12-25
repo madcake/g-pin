@@ -1,5 +1,6 @@
 use crate::models::{FeedType, PinData};
 use crate::state::PinterestApp;
+use crate::state::tabs::tab_open_mode_for_click_count;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
@@ -169,14 +170,17 @@ pub fn render_feed_virtual_list(
                                         .cursor_pointer()
                                         .on_mouse_down(
                                             MouseButton::Left,
-                                            cx.listener(move |state, _, _, cx| {
+                                            cx.listener(move |state, event: &MouseDownEvent, _, cx| {
                                                 state.selected_feed_idx = Some(idx);
                                                 let is_board_pin =
                                                     state.feed_type == FeedType::BoardPins;
-                                                state.open_pin_in_tab(
+                                                let mode =
+                                                    tab_open_mode_for_click_count(event.click_count);
+                                                state.open_pin_with_mode(
                                                     pin.clone(),
                                                     click_path.clone(),
                                                     is_board_pin,
+                                                    mode,
                                                     cx,
                                                 );
                                             }),
