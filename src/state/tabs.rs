@@ -3,7 +3,7 @@ use crate::cache::CacheBucket;
 use crate::models::{OpenPinTab, PinData, PinRecsSource};
 use crate::ui::recs_grid::{RECS_GRID_COLS, build_recs_grid_areas_for_panel_width};
 use gpui_kit::component::grid_layout::GridLayoutState;
-use gpui_kit::{AppContext as _, Context, Pixels, Point};
+use gpui_kit::{AppContext as _, Context, Pixels, Point, ScrollHandle};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 
@@ -415,6 +415,7 @@ impl PinterestApp {
                 drag_anchor: None,
                 recommendations: Vec::new(),
                 recs_grid_state,
+                recs_scroll_handle: ScrollHandle::new(),
                 rec_bookmark: None,
                 rec_source: PinRecsSource::RelatedPinFeed,
                 is_loading_recs: false,
@@ -587,6 +588,7 @@ impl PinterestApp {
             drag_anchor: None,
             recommendations: src.recommendations.clone(),
             recs_grid_state,
+            recs_scroll_handle: ScrollHandle::new(),
             rec_bookmark: src.rec_bookmark.clone(),
             rec_source: src.rec_source.clone(),
             is_loading_recs: false,
@@ -736,6 +738,7 @@ impl PinterestApp {
                     drag_anchor: None,
                     recommendations: Vec::new(),
                     recs_grid_state,
+                    recs_scroll_handle: ScrollHandle::new(),
                     rec_bookmark: None,
                     rec_source: PinRecsSource::RelatedPinFeed,
                     is_loading_recs: true,
@@ -759,6 +762,7 @@ impl PinterestApp {
                     drag_anchor: None,
                     recommendations: Vec::new(),
                     recs_grid_state,
+                    recs_scroll_handle: ScrollHandle::new(),
                     rec_bookmark: None,
                     rec_source: PinRecsSource::RelatedPinFeed,
                     is_loading_recs: true,
@@ -895,6 +899,7 @@ impl PinterestApp {
         tab.recs_error = None;
         tab.recommendations.clear();
         tab.rec_bookmark = None;
+        tab.recs_scroll_handle = ScrollHandle::new();
         tab.recs_grid_state.update(cx, |grid, cx| {
             grid.set_areas(Vec::new(), cx);
         });

@@ -130,7 +130,9 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
         "macos-15",
         "ubuntu-latest",
         "windows-latest",
-        "tags: [\"v*\"]",
+        "- \"v*\"",
+        "- \"[0-9]*.[0-9]*.[0-9]*\"",
+        "startsWith(github.ref, 'refs/tags/')",
         "types: [closed]",
         "github.event.pull_request.merged == true",
         "contents: write",
@@ -146,8 +148,14 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
         "Grab Pinterest.app",
         "grab-pinterest.exe",
         "grab-pinterest-macos-arm64.zip",
+        "grab-pinterest-macos-arm64.dmg",
         "grab-pinterest-linux-x86_64.tar.gz",
+        "grab-pinterest-linux-x86_64.deb",
         "grab-pinterest-windows-x86_64.zip",
+        "grab-pinterest-windows-x86_64-setup.exe",
+        "packaging/macos/build-dmg.sh",
+        "packaging/linux/build-deb.sh",
+        "packaging\\windows\\installer.iss",
         "SHA256SUMS.txt",
         "gh release create",
         "--prerelease",
@@ -155,6 +163,59 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
         assert!(
             release_workflow.contains(required),
             "Release workflow must contain {required}"
+        );
+    }
+
+    let mac_dmg_script = std::fs::read_to_string(manifest_dir.join("packaging/macos/build-dmg.sh"))
+        .expect("packaging/macos/build-dmg.sh must exist");
+    for required in ["hdiutil create", "-volname \"Grab Pinterest\"", "/Applications"] {
+        assert!(
+            mac_dmg_script.contains(required),
+            "macOS DMG script must contain {required}"
+        );
+    }
+
+    let deb_script = std::fs::read_to_string(manifest_dir.join("packaging/linux/build-deb.sh"))
+        .expect("packaging/linux/build-deb.sh must exist");
+    for required in [
+        "dpkg-deb",
+        "libwebkit2gtk-4.1-0",
+        "libgtk-3-0t64 | libgtk-3-0",
+        "libsoup-3.0-0",
+        "grab-pinterest.desktop",
+    ] {
+        assert!(
+            deb_script.contains(required),
+            "Linux .deb script must contain {required}"
+        );
+    }
+
+    let desktop_entry =
+        std::fs::read_to_string(manifest_dir.join("packaging/linux/grab-pinterest.desktop"))
+            .expect("packaging/linux/grab-pinterest.desktop must exist");
+    for required in [
+        "[Desktop Entry]",
+        "Exec=/usr/bin/grab-pinterest",
+        "Icon=grab-pinterest",
+    ] {
+        assert!(
+            desktop_entry.contains(required),
+            "Linux .desktop file must contain {required}"
+        );
+    }
+
+    let iss_script = std::fs::read_to_string(manifest_dir.join("packaging/windows/installer.iss"))
+        .expect("packaging/windows/installer.iss must exist");
+    for required in [
+        "[Setup]",
+        "OutputBaseFilename=grab-pinterest-windows-x86_64-setup",
+        "SetupIconFile=..\\..\\assets\\app_icon.ico",
+        "grab-pinterest.exe",
+        "[Icons]",
+    ] {
+        assert!(
+            iss_script.contains(required),
+            "Windows Inno Setup script must contain {required}"
         );
     }
 

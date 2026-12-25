@@ -2,7 +2,9 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    tags:
+      - "v*"
+      - "[0-9]*.[0-9]*.[0-9]*"
   pull_request:
     branches: [main, master]
     types: [closed]
@@ -96,7 +98,7 @@ jobs:
           export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
           export MACOSX_DEPLOYMENT_TARGET="11.0"
           RELEASE_TAG="$INPUT_TAG"
-          if [ -z "$RELEASE_TAG" ] && [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+          if [ -z "$RELEASE_TAG" ] && [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
             RELEASE_TAG="${GITHUB_REF_NAME:-}"
           fi
 
@@ -110,19 +112,25 @@ jobs:
           cp "target/$TARGET/release/grab-pinterest" "$APP_DIR/Contents/MacOS/grab-pinterest"
           chmod +x "$APP_DIR/Contents/MacOS/grab-pinterest"
           cp assets/Info.plist "$APP_DIR/Contents/Info.plist"
-          if [[ "$RELEASE_TAG" == v* ]]; then
-            VERSION="${RELEASE_TAG#v}"
+          if [[ "$RELEASE_TAG" =~ ^v?([0-9]+\.[0-9]+\.[0-9]+.*)$ ]]; then
+            VERSION="${BASH_REMATCH[1]}"
             /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP_DIR/Contents/Info.plist"
             /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$APP_DIR/Contents/Info.plist"
           fi
           cp assets/AppIcon.icns "$APP_DIR/Contents/Resources/AppIcon.icns"
           ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "dist/grab-pinterest-macos-arm64.zip"
+          bash packaging/macos/build-dmg.sh \
+            "$APP_DIR" \
+            "assets/AppIcon.icns" \
+            "dist/grab-pinterest-macos-arm64.dmg"
 
-      - name: Upload macOS artifact
+      - name: Upload macOS artifacts
         uses: actions/upload-artifact@v7
         with:
           name: grab-pinterest-macos-arm64
-          path: dist/grab-pinterest-macos-arm64.zip
+          path: |
+            dist/grab-pinterest-macos-arm64.zip
+            dist/grab-pinterest-macos-arm64.dmg
 
   build-linux:
     name: Build Linux (x86_64)
@@ -158,10 +166,21 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked --target x86_64-unknown-linux-gnu
 
-      - name: Package Linux release archive
+      - name: Package Linux release archive and .deb installer
         shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
+          RELEASE_TAG="$INPUT_TAG"
+          if [ -z "$RELEASE_TAG" ] && [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME:-}"
+          fi
+          APP_VERSION="${RELEASE_TAG#v}"
+          if ! [[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.+].*)?$ ]]; then
+            APP_VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          fi
+
           PKG_DIR="dist/grab-pinterest-linux-x86_64"
           rm -rf "$PKG_DIR"
           mkdir -p "$PKG_DIR"
@@ -169,11 +188,18 @@ jobs:
           chmod +x "$PKG_DIR/grab-pinterest"
           tar -C dist -czf dist/grab-pinterest-linux-x86_64.tar.gz grab-pinterest-linux-x86_64
 
-      - name: Upload Linux artifact
+          bash packaging/linux/build-deb.sh \
+            "target/x86_64-unknown-linux-gnu/release/grab-pinterest" \
+            "$APP_VERSION" \
+            "dist/grab-pinterest-linux-x86_64.deb"
+
+      - name: Upload Linux artifacts
         uses: actions/upload-artifact@v7
         with:
           name: grab-pinterest-linux-x86_64
-          path: dist/grab-pinterest-linux-x86_64.tar.gz
+          path: |
+            dist/grab-pinterest-linux-x86_64.tar.gz
+            dist/grab-pinterest-linux-x86_64.deb
 
   build-windows:
     name: Build Windows (x86_64)
@@ -200,23 +226,63 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked --target x86_64-pc-windows-msvc
 
-      - name: Package Windows release archive
+      - name: Package Windows release archive and Inno Setup installer
         shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
+          $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path "dist\grab-pinterest-windows-x86_64" | Out-Null
           Copy-Item "target\x86_64-pc-windows-msvc\release\grab-pinterest.exe" "dist\grab-pinterest-windows-x86_64\grab-pinterest.exe"
           Compress-Archive -Path "dist\grab-pinterest-windows-x86_64" -DestinationPath "dist\grab-pinterest-windows-x86_64.zip" -Force
 
-      - name: Upload Windows artifact
+          $releaseTag = $env:INPUT_TAG
+          if ([string]::IsNullOrWhiteSpace($releaseTag) -and ($env:GITHUB_REF -like "refs/tags/*")) {
+            $releaseTag = $env:GITHUB_REF_NAME
+          }
+          $appVersion = if ($releaseTag -match '^v?(\d+\.\d+\.\d+(?:[-.+].*)?)$') {
+            $matches[1]
+          } else {
+            ((Select-String -Path "Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value)
+          }
+
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
+          if (-not $iscc) {
+            $defaultIscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (Test-Path $defaultIscc) {
+              $iscc = $defaultIscc
+            }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress | Out-Null
+            $defaultIscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (Test-Path $defaultIscc) {
+              $iscc = $defaultIscc
+            } else {
+              $iscc = "iscc"
+            }
+          }
+
+          & $iscc "/DMyAppVersion=$appVersion" "packaging\windows\installer.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC failed with exit code $LASTEXITCODE"
+          }
+          if (-not (Test-Path "dist\grab-pinterest-windows-x86_64-setup.exe")) {
+            throw "Windows installer was not produced"
+          }
+
+      - name: Upload Windows artifacts
         uses: actions/upload-artifact@v7
         with:
           name: grab-pinterest-windows-x86_64
-          path: dist/grab-pinterest-windows-x86_64.zip
+          path: |
+            dist/grab-pinterest-windows-x86_64.zip
+            dist/grab-pinterest-windows-x86_64-setup.exe
 
   publish-release:
     name: Publish GitHub Release
     needs: [build-macos, build-linux, build-windows]
-    if: success() && ((github.event_name == 'pull_request' && github.event.pull_request.merged == true) || startsWith(github.ref, 'refs/tags/v') || inputs.tag != '')
+    if: success() && ((github.event_name == 'pull_request' && github.event.pull_request.merged == true) || startsWith(github.ref, 'refs/tags/') || inputs.tag != '')
     runs-on: ubuntu-latest
 
     steps:
@@ -231,7 +297,13 @@ jobs:
         run: |
           set -euo pipefail
           cd release-artifacts
-          sha256sum grab-pinterest-*.zip grab-pinterest-*.tar.gz > SHA256SUMS.txt
+          sha256sum \
+            grab-pinterest-*.zip \
+            grab-pinterest-*.tar.gz \
+            grab-pinterest-*.dmg \
+            grab-pinterest-*.deb \
+            grab-pinterest-*.exe \
+            > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create or update GitHub Release
@@ -248,13 +320,21 @@ jobs:
         run: |
           set -euo pipefail
           cd release-artifacts
+          RELEASE_FILES=(
+            grab-pinterest-*.zip
+            grab-pinterest-*.tar.gz
+            grab-pinterest-*.dmg
+            grab-pinterest-*.deb
+            grab-pinterest-*.exe
+            SHA256SUMS.txt
+          )
 
           if [ "$EVENT_NAME" = "pull_request" ]; then
             RELEASE_TAG="pr-$PR_NUMBER"
             if gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-              gh release upload "$RELEASE_TAG" grab-pinterest-*.zip grab-pinterest-*.tar.gz SHA256SUMS.txt --clobber --repo "${{ github.repository }}"
+              gh release upload "$RELEASE_TAG" "${RELEASE_FILES[@]}" --clobber --repo "${{ github.repository }}"
             else
-              gh release create "$RELEASE_TAG" grab-pinterest-*.zip grab-pinterest-*.tar.gz SHA256SUMS.txt \
+              gh release create "$RELEASE_TAG" "${RELEASE_FILES[@]}" \
                 --repo "${{ github.repository }}" \
                 --target "$MERGE_SHA" \
                 --title "Grab Pinterest (PR #$PR_NUMBER)" \
@@ -264,9 +344,9 @@ jobs:
           else
             RELEASE_TAG="${INPUT_TAG:-$REF_NAME}"
             if gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-              gh release upload "$RELEASE_TAG" grab-pinterest-*.zip grab-pinterest-*.tar.gz SHA256SUMS.txt --clobber --repo "${{ github.repository }}"
+              gh release upload "$RELEASE_TAG" "${RELEASE_FILES[@]}" --clobber --repo "${{ github.repository }}"
             else
-              gh release create "$RELEASE_TAG" grab-pinterest-*.zip grab-pinterest-*.tar.gz SHA256SUMS.txt \
+              gh release create "$RELEASE_TAG" "${RELEASE_FILES[@]}" \
                 --repo "${{ github.repository }}" \
                 --title "Grab Pinterest $RELEASE_TAG" \
                 --generate-notes

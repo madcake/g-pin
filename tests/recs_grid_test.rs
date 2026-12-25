@@ -1,10 +1,11 @@
+use gpui_kit::{Point, ScrollHandle, point, px};
 use grab_pinterest::models::PinData;
 use grab_pinterest::ui::dock_panels::should_update_recs_panel_width;
 use grab_pinterest::ui::recs_grid::{
     RECS_CARD_CHROME_HEIGHT, RECS_CARD_TEXT_ONLY_HEIGHT, RECS_DEFAULT_PANEL_WIDTH, RECS_GRID_COLS,
     RECS_GRID_GAP_PX, RECS_MIN_ROW_SPAN, RECS_ROW_HEIGHT_PX, build_recs_grid_areas,
     build_recs_grid_areas_for_panel_width, rec_grid_item_id, recs_image_width_for_panel,
-    recs_row_span_for_dims, recs_row_span_for_dims_and_width,
+    recs_row_span_for_dims, recs_row_span_for_dims_and_width, recs_scroll_element_id,
 };
 use std::path::PathBuf;
 
@@ -109,4 +110,28 @@ fn build_recs_grid_areas_packs_two_columns_without_overlaps_and_adapts_to_panel_
     let _ = std::fs::remove_file(tall_path);
     let _ = std::fs::remove_file(wide_path);
     let _ = std::fs::remove_file(square_path);
+}
+
+#[test]
+fn recs_scroll_state_and_element_id_are_isolated_per_tab_and_pin() {
+    assert_ne!(
+        recs_scroll_element_id(0, "pin_a"),
+        recs_scroll_element_id(1, "pin_b")
+    );
+    assert_ne!(
+        recs_scroll_element_id(0, "pin_a"),
+        recs_scroll_element_id(1, "pin_a")
+    );
+    assert_ne!(
+        recs_scroll_element_id(0, "pin_a"),
+        recs_scroll_element_id(0, "pin_b")
+    );
+
+    let scroll_pin_a = ScrollHandle::new();
+    let scroll_pin_b = ScrollHandle::new();
+    scroll_pin_a.set_offset(point(px(0.0), px(-320.0)));
+    scroll_pin_b.set_offset(point(px(0.0), px(-48.0)));
+
+    assert_eq!(scroll_pin_a.offset(), Point::new(px(0.0), px(-320.0)));
+    assert_eq!(scroll_pin_b.offset(), Point::new(px(0.0), px(-48.0)));
 }

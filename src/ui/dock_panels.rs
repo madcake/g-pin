@@ -2,7 +2,7 @@ use crate::models::{BoardSelectionTarget, BoardsSidebarTab};
 use crate::state::PinterestApp;
 use crate::ui::feed::{feed_header_title, render_feed_column};
 use crate::ui::pin_actions::render_pin_actions_and_meta;
-use crate::ui::recs_grid::render_recs_section;
+use crate::ui::recs_grid::{recs_scroll_element_id, render_recs_section};
 use crate::ui::sidebar::render_sidebar;
 use crate::ui::tab_bar::render_tab_bar;
 use crate::ui::zoom_viewer::render_zoom_viewer;
@@ -1028,23 +1028,23 @@ impl Render for RecommendationsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let app_entity = self.app.clone();
         let weak_app = app_entity.downgrade();
-        let (active_tab, content) = {
+        let (active_idx, active_tab, content) = {
             let app = self.app.read(cx);
             let active_idx = app.active_tab_idx.unwrap_or(0);
             let active_tab = app.open_tabs.get(active_idx).cloned();
             let content = active_tab
                 .as_ref()
                 .map(|tab| render_recs_section(tab, &app_entity, cx).into_any_element());
-            (active_tab, content)
+            (active_idx, active_tab, content)
         };
 
-        let body = if let Some(section) = content {
-            let _ = active_tab;
+        let body = if let (Some(tab), Some(section)) = (active_tab, content) {
             div()
-                .id("recs-panel-scroll")
+                .id(recs_scroll_element_id(active_idx, &tab.pin.id))
                 .v_flex()
                 .size_full()
                 .overflow_y_scroll()
+                .track_scroll(&tab.recs_scroll_handle)
                 .p_3()
                 .bg(cx.theme().background)
                 .child(section)
