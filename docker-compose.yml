@@ -1,0 +1,27 @@
+services:
+  ci:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: ci
+    image: ${GPIN_CI_IMAGE:-gpin-ci:local}
+    volumes:
+      - .:/workspace
+    working_dir: /workspace
+    environment:
+      CARGO_TERM_COLOR: always
+
+  check:
+    extends:
+      service: ci
+    command: cargo check --offline --locked --all-targets
+
+  clippy:
+    extends:
+      service: ci
+    command: cargo clippy --offline --locked --all-targets -- -D warnings
+
+  test:
+    extends:
+      service: ci
+    command: cargo test --offline --locked

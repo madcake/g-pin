@@ -61,7 +61,8 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
     for required in [
         "runs-on: ubuntu-latest",
         "actions/checkout@v6",
-        "Swatinem/rust-cache@v2",
+        "docker/build-push-action@v6",
+        "docker run --rm",
         "cargo check",
         "cargo clippy",
         "cargo test",
@@ -90,10 +91,11 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
         "types: [closed]",
         "github.event.pull_request.merged == true",
         "actions/checkout@v6",
-        "Swatinem/rust-cache@v2",
-        "cargo check --locked",
-        "cargo clippy --locked",
-        "cargo test --locked",
+        "docker/build-push-action@v6",
+        "docker run --rm",
+        "cargo check --offline --locked",
+        "cargo clippy --offline --locked",
+        "cargo test --offline --locked",
     ] {
         assert!(
             pr_merge_workflow.contains(required),
@@ -111,6 +113,52 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
         assert!(
             !pr_merge_workflow.contains(forbidden),
             "PR merge workflow must run tests only on Linux and not build/publish releases ({forbidden})"
+        );
+    }
+
+    let dockerfile_text = std::fs::read_to_string(manifest_dir.join("Dockerfile"))
+        .expect("Dockerfile must exist");
+    for required in [
+        "cargo-chef",
+        "cargo chef prepare",
+        "cargo chef cook --locked --all-targets",
+        "libgtk-3-dev",
+        "libwebkit2gtk-4.1-dev",
+        "libsoup-3.0-dev",
+    ] {
+        assert!(
+            dockerfile_text.contains(required),
+            "Dockerfile must contain {required}"
+        );
+    }
+
+    let docker_cache_workflow =
+        std::fs::read_to_string(manifest_dir.join(".github/workflows/docker-cache.yml"))
+            .expect(".github/workflows/docker-cache.yml must exist");
+    for required in [
+        "packages: write",
+        "docker/build-push-action@v6",
+        "ghcr.io",
+        "type=gha",
+    ] {
+        assert!(
+            docker_cache_workflow.contains(required),
+            "Docker cache workflow must contain {required}"
+        );
+    }
+
+    let compose_text = std::fs::read_to_string(manifest_dir.join("docker-compose.yml"))
+        .expect("docker-compose.yml must exist");
+    for required in [
+        "dockerfile: Dockerfile",
+        "target: ci",
+        "cargo check --offline --locked",
+        "cargo clippy --offline --locked",
+        "cargo test --offline --locked",
+    ] {
+        assert!(
+            compose_text.contains(required),
+            "docker-compose.yml must contain {required}"
         );
     }
 
@@ -145,8 +193,8 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
         "actions/upload-artifact@v7",
         "actions/download-artifact@v7",
         "Swatinem/rust-cache@v2",
+        "docker/build-push-action@v6",
         "aarch64-apple-darwin",
-        "x86_64-unknown-linux-gnu",
         "x86_64-pc-windows-msvc",
         "needs: [build-macos, build-linux, build-windows]",
         "SDKROOT",
@@ -226,21 +274,30 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
         );
     }
 
-    for (name, workflow) in [
-        ("ci.yml", &ci_workflow),
-        ("pr-merge.yml", &pr_merge_workflow),
-        ("release.yml", &release_workflow),
+    for (name, workflow, source) in [
+        ("Dockerfile", &dockerfile_text, "Dockerfile"),
+        ("ci.yml", &ci_workflow, ".github/workflows/ci.yml"),
+        ("pr-merge.yml", &pr_merge_workflow, ".github/workflows/pr-merge.yml"),
+        ("release.yml", &release_workflow, ".github/workflows/release.yml"),
     ] {
-        for webkit_pkg in [
-            "libgtk-3-dev",
-            "libwebkit2gtk-4.1-dev",
-            "libsoup-3.0-dev",
-        ] {
-            assert!(
-                workflow.contains(webkit_pkg),
-                "{name} must install {webkit_pkg} for WebKitGTK WebView auth on Linux"
-            );
+        let _ = source;
+        if name == "Dockerfile" {
+            for webkit_pkg in [
+                "libgtk-3-dev",
+                "libwebkit2gtk-4.1-dev",
+                "libsoup-3.0-dev",
+            ] {
+                assert!(
+                    workflow.contains(webkit_pkg),
+                    "{name} must install {webkit_pkg} for WebKitGTK WebView auth on Linux"
+                );
+            }
+            continue;
         }
+        assert!(
+            workflow.contains("docker/build-push-action@v6"),
+            "{name} must use Docker buildx workflow for Linux jobs"
+        );
         assert!(
             !workflow.contains("macos-15-intel") && !workflow.contains("x86_64-apple-darwin"),
             "{name} must target only macOS ARM runners (macos-15 / aarch64-apple-darwin)"
