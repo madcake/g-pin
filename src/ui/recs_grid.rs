@@ -22,6 +22,10 @@ pub const RECS_TITLE_HEIGHT: f32 = 36.0;
 pub const RECS_META_HEIGHT: f32 = 16.0;
 pub const RECS_MIN_ROW_SPAN: usize = 6;
 
+pub fn recs_scroll_element_id(tab_idx: usize, pin_id: &str) -> SharedString {
+    SharedString::from(format!("recs-panel-scroll-{tab_idx}-{pin_id}"))
+}
+
 pub fn rec_grid_item_id(idx: usize, pin_id: &str) -> SharedString {
     SharedString::from(format!("rec-{idx}-{pin_id}"))
 }

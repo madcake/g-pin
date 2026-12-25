@@ -1,5 +1,5 @@
 use gpui_kit::component::grid_layout::GridLayoutState;
-use gpui_kit::Entity;
+use gpui_kit::{Entity, ScrollHandle};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -161,6 +161,7 @@ pub struct OpenPinTab {
     pub drag_anchor: Option<(f32, f32)>,
     pub recommendations: Vec<(PinData, Option<PathBuf>)>,
     pub recs_grid_state: Entity<GridLayoutState>,
+    pub recs_scroll_handle: ScrollHandle,
     pub rec_bookmark: Option<String>,
     pub rec_source: PinRecsSource,
     pub is_loading_recs: bool,
