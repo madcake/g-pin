@@ -1,0 +1,12 @@
+target/
+cache/
+cred_root/
+dist/
+.git/
+.idea/
+.DS_Store
+*.dmg
+*.deb
+*.exe
+*.zip
+*.tar.gz
