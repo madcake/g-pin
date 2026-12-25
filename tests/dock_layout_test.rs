@@ -1,12 +1,18 @@
-use gpui_kit::component::dock::{DockLayout, DockPlacement, DockSizing, PaneTree, PanelId, RootKind};
+use gpui_kit::component::dock::{
+    DockAreaState, DockLayout, DockPlacement, DockSizing, DockState, PaneTree, PanelBuilder,
+    PanelId, PanelInfo, PanelSource, PanelState, RootKind,
+};
 use gpui_kit::{Bounds, px, point, size};
+use grab_pinterest::cache::AppCache;
 use grab_pinterest::state::tabs::{compute_clamped_pan, compute_clamped_pan_in_viewport};
 use grab_pinterest::ui::dock_panels::{
     CENTER_MIN_HEIGHT, CENTER_MIN_WIDTH, DEFAULT_BOTTOM_DOCK_HEIGHT, DEFAULT_FEED_PANEL_WIDTH,
-    DEFAULT_LEFT_DOCK_WIDTH, DEFAULT_RIGHT_DOCK_WIDTH, WORKSPACE_DOCK_SPECS, boards_panel_title,
-    editor_base_image_width, editor_panel_title, pin_details_panel_title,
-    recommendations_panel_title, should_update_feed_panel_width,
+    DEFAULT_LEFT_DOCK_WIDTH, DEFAULT_RIGHT_DOCK_WIDTH, WORKSPACE_DOCK_SPECS, WORKSPACE_DOCK_VERSION,
+    boards_panel_title, default_workspace_dock_state, editor_base_image_width, editor_panel_title,
+    extract_restored_panel_widths, pin_details_panel_title, recommendations_panel_title,
+    should_update_feed_panel_width, validate_workspace_dock_state,
 };
+use std::path::PathBuf;
 
 #[test]
 fn workspace_dock_specs_match_five_panel_architecture() {
@@ -167,4 +173,252 @@ fn dock_sizing_and_pane_tree_enforces_constraints_for_all_edges() {
     let _empty_h_split = DockLayout::h_split();
     let _empty_tabs = DockLayout::tabs();
     let _ = PanelId::from_u64(1);
+}
+
+fn temp_dock_cache(name: &str) -> (AppCache, PathBuf) {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let root = std::env::temp_dir().join(format!(
+        "grab_pinterest_dock_{}_{}_{}",
+        name,
+        std::process::id(),
+        nanos
+    ));
+    (AppCache::with_root(&root), root)
+}
+
+#[derive(Default)]
+struct RecordingDockPanels {
+    states: Vec<PanelState>,
+    names: Vec<&'static str>,
+}
+
+impl PanelBuilder for RecordingDockPanels {
+    fn build(&mut self, state: &PanelState, _: &PanelInfo) -> PanelId {
+        self.states.push(state.clone());
+        let leaked_name: &'static str = Box::leak(state.panel_name.clone().into_boxed_str());
+        self.names.push(leaked_name);
+        PanelId::from_u64(self.states.len() as u64)
+    }
+}
+
+impl PanelSource for RecordingDockPanels {
+    fn panel_name(&self, id: PanelId) -> &'static str {
+        self.names[id.as_u64() as usize - 1]
+    }
+
+    fn is_visible(&self, _: PanelId) -> bool {
+        true
+    }
+
+    fn dump(&self, id: PanelId) -> PanelState {
+        self.states[id.as_u64() as usize - 1].clone()
+    }
+}
+
+#[test]
+fn dock_state_persistence_roundtrip_preserves_sizes_collapsed_flags_and_split_widths() {
+    let (cache, root) = temp_dock_cache("roundtrip");
+
+    let mut state = default_workspace_dock_state();
+    state.center.info = PanelInfo::stack(vec![px(440.0), px(760.0)], gpui_kit::Axis::Horizontal);
+    state.left_dock = Some(DockState::new(
+        state.left_dock.as_ref().unwrap().panel().clone(),
+        DockPlacement::Left,
+        px(310.0),
+        false,
+    ));
+    state.right_dock = Some(DockState::new(
+        state.right_dock.as_ref().unwrap().panel().clone(),
+        DockPlacement::Right,
+        px(420.0),
+        true,
+    ));
+    state.bottom_dock = Some(DockState::new(
+        state.bottom_dock.as_ref().unwrap().panel().clone(),
+        DockPlacement::Bottom,
+        px(190.0),
+        false,
+    ));
+
+    assert!(validate_workspace_dock_state(&state));
+    cache.save_dock_state(&state).unwrap();
+    assert!(cache.dock_state_file().is_file());
+
+    let loaded = cache.load_dock_state().expect("dock state should load");
+    assert_eq!(loaded, state);
+    assert_eq!(
+        extract_restored_panel_widths(&loaded),
+        (Some(440.0), Some(420.0))
+    );
+
+    cache.clear_dock_state();
+    assert_eq!(cache.load_dock_state(), None);
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn dock_state_load_defaults_to_none_when_missing_or_corrupted() {
+    let (cache, root) = temp_dock_cache("corrupted");
+    assert_eq!(cache.load_dock_state(), None);
+
+    std::fs::write(cache.dock_state_file(), "{invalid dock json").unwrap();
+    assert_eq!(cache.load_dock_state(), None);
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn validate_workspace_dock_state_accepts_valid_layouts_and_rejects_invalid_ones() {
+    let valid = default_workspace_dock_state();
+    assert!(validate_workspace_dock_state(&valid));
+    assert_eq!(valid.version, Some(WORKSPACE_DOCK_VERSION));
+
+    // Свернуть все скрываемые доки — валидно
+    let mut collapsed = valid.clone();
+    collapsed.left_dock = Some(DockState::new(
+        valid.left_dock.as_ref().unwrap().panel().clone(),
+        DockPlacement::Left,
+        px(280.0),
+        false,
+    ));
+    collapsed.right_dock = Some(DockState::new(
+        valid.right_dock.as_ref().unwrap().panel().clone(),
+        DockPlacement::Right,
+        px(360.0),
+        false,
+    ));
+    collapsed.bottom_dock = Some(DockState::new(
+        valid.bottom_dock.as_ref().unwrap().panel().clone(),
+        DockPlacement::Bottom,
+        px(160.0),
+        false,
+    ));
+    assert!(validate_workspace_dock_state(&collapsed));
+
+    // Неверная или отсутствующая версия — отклоняется
+    let mut wrong_version = valid.clone();
+    wrong_version.version = None;
+    assert!(!validate_workspace_dock_state(&wrong_version));
+    wrong_version.version = Some(999);
+    assert!(!validate_workspace_dock_state(&wrong_version));
+
+    // Потеря одной из обязательных панелей (RecommendationsPanel) — отклоняется
+    let mut missing_panel = valid.clone();
+    missing_panel.right_dock = None;
+    assert!(!validate_workspace_dock_state(&missing_panel));
+
+    // Дублирование панели — отклоняется
+    let mut duplicate_panel = valid.clone();
+    duplicate_panel.right_dock = Some(DockState::new(
+        valid.left_dock.as_ref().unwrap().panel().clone(),
+        DockPlacement::Right,
+        px(340.0),
+        true,
+    ));
+    assert!(!validate_workspace_dock_state(&duplicate_panel));
+
+    // Несоответствие placement слоту — отклоняется
+    let mut wrong_placement = valid.clone();
+    wrong_placement.left_dock = Some(DockState::new(
+        valid.left_dock.as_ref().unwrap().panel().clone(),
+        DockPlacement::Right,
+        px(240.0),
+        true,
+    ));
+    assert!(!validate_workspace_dock_state(&wrong_placement));
+
+    // Нулевой или NaN размер дока — отклоняется
+    let mut zero_dock_size = valid.clone();
+    zero_dock_size.bottom_dock = Some(DockState::new(
+        valid.bottom_dock.as_ref().unwrap().panel().clone(),
+        DockPlacement::Bottom,
+        px(0.0),
+        true,
+    ));
+    assert!(!validate_workspace_dock_state(&zero_dock_size));
+
+    let mut nan_dock_size = valid.clone();
+    nan_dock_size.left_dock = Some(DockState::new(
+        valid.left_dock.as_ref().unwrap().panel().clone(),
+        DockPlacement::Left,
+        px(f32::NAN),
+        true,
+    ));
+    assert!(!validate_workspace_dock_state(&nan_dock_size));
+
+    // Выход active_index за пределы вкладок — отклоняется
+    let mut bad_tab_ix = valid.clone();
+    bad_tab_ix.center.children[0].info = PanelInfo::tabs(5);
+    assert!(!validate_workspace_dock_state(&bad_tab_ix));
+}
+
+#[test]
+fn dock_area_state_pane_tree_conversion_roundtrips_workspace_panels() {
+    let mut state = default_workspace_dock_state();
+    state.center.info = PanelInfo::stack(vec![px(415.0), px(785.0)], gpui_kit::Axis::Horizontal);
+    state.left_dock = Some(DockState::new(
+        state.left_dock.as_ref().unwrap().panel().clone(),
+        DockPlacement::Left,
+        px(275.0),
+        false,
+    ));
+
+    let mut panels = RecordingDockPanels::default();
+    let center_tree = PaneTree::from_state(&state.center, RootKind::Split, &mut panels);
+    let left_tree = PaneTree::from_state(
+        state.left_dock.as_ref().unwrap().panel(),
+        RootKind::Any,
+        &mut panels,
+    );
+    let right_tree = PaneTree::from_state(
+        state.right_dock.as_ref().unwrap().panel(),
+        RootKind::Any,
+        &mut panels,
+    );
+    let bottom_tree = PaneTree::from_state(
+        state.bottom_dock.as_ref().unwrap().panel(),
+        RootKind::Any,
+        &mut panels,
+    );
+
+    assert_eq!(
+        panels.names,
+        vec![
+            "FeedPanel",
+            "EditorPanel",
+            "BoardsPanel",
+            "RecommendationsPanel",
+            "PinDetailsPanel",
+        ]
+    );
+
+    let rebuilt = DockAreaState {
+        version: state.version,
+        center: center_tree.to_state(&panels),
+        left_dock: Some(DockState::new(
+            left_tree.to_state(&panels),
+            DockPlacement::Left,
+            state.left_dock.as_ref().unwrap().size(),
+            state.left_dock.as_ref().unwrap().open(),
+        )),
+        right_dock: Some(DockState::new(
+            right_tree.to_state(&panels),
+            DockPlacement::Right,
+            state.right_dock.as_ref().unwrap().size(),
+            state.right_dock.as_ref().unwrap().open(),
+        )),
+        bottom_dock: Some(DockState::new(
+            bottom_tree.to_state(&panels),
+            DockPlacement::Bottom,
+            state.bottom_dock.as_ref().unwrap().size(),
+            state.bottom_dock.as_ref().unwrap().open(),
+        )),
+    };
+
+    assert_eq!(rebuilt, state);
+    assert!(validate_workspace_dock_state(&rebuilt));
 }

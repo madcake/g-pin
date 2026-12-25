@@ -6,13 +6,16 @@ use crate::ui::sidebar::render_sidebar;
 use crate::ui::tab_bar::render_tab_bar;
 use crate::ui::zoom_viewer::render_zoom_viewer;
 use gpui_kit::component::dock::{
-    BasePanel, DockArea, DockLayout, DockPlacement, DockSkin, Panel, PanelControl, PanelEvent,
-    panel_handle,
+    BasePanel, BasePanelView, DockArea, DockAreaState, DockLayout, DockPlacement, DockSkin,
+    DockState, Panel, PanelControl, PanelEvent, PanelInfo, PanelState, panel_handle,
+    register_panel,
 };
 use gpui_kit::component::*;
 use gpui_kit::*;
 use std::rc::Rc;
+use std::sync::Arc;
 
+pub const WORKSPACE_DOCK_VERSION: usize = 1;
 pub const DEFAULT_LEFT_DOCK_WIDTH: f32 = 240.0;
 pub const DEFAULT_FEED_PANEL_WIDTH: f32 = 380.0;
 pub const DEFAULT_BOTTOM_DOCK_HEIGHT: f32 = 230.0;
@@ -111,13 +114,239 @@ pub fn editor_base_image_width(viewport_width: Option<f32>) -> f32 {
     }
 }
 
-pub fn build_workspace_dock(
+struct WorkspaceDockAppContext {
+    active_build_app: Option<Entity<PinterestApp>>,
+    weak_app: WeakEntity<PinterestApp>,
+}
+
+impl Global for WorkspaceDockAppContext {}
+
+fn resolve_workspace_app(cx: &App) -> Option<Entity<PinterestApp>> {
+    let ctx = cx.try_global::<WorkspaceDockAppContext>()?;
+    ctx.active_build_app
+        .clone()
+        .or_else(|| ctx.weak_app.upgrade())
+}
+
+fn tabs_panel_state(panel_name: &str) -> PanelState {
+    PanelState {
+        panel_name: "TabPanel".to_string(),
+        children: vec![PanelState::new(panel_name)],
+        info: PanelInfo::tabs(0),
+    }
+}
+
+pub fn default_workspace_dock_state() -> DockAreaState {
+    DockAreaState {
+        version: Some(WORKSPACE_DOCK_VERSION),
+        center: PanelState {
+            panel_name: "StackPanel".to_string(),
+            children: vec![
+                tabs_panel_state("FeedPanel"),
+                tabs_panel_state("EditorPanel"),
+            ],
+            info: PanelInfo::stack(vec![px(DEFAULT_FEED_PANEL_WIDTH), px(0.0)], Axis::Horizontal),
+        },
+        left_dock: Some(DockState::new(
+            tabs_panel_state("BoardsPanel"),
+            DockPlacement::Left,
+            px(DEFAULT_LEFT_DOCK_WIDTH),
+            true,
+        )),
+        right_dock: Some(DockState::new(
+            tabs_panel_state("RecommendationsPanel"),
+            DockPlacement::Right,
+            px(DEFAULT_RIGHT_DOCK_WIDTH),
+            true,
+        )),
+        bottom_dock: Some(DockState::new(
+            tabs_panel_state("PinDetailsPanel"),
+            DockPlacement::Bottom,
+            px(DEFAULT_BOTTOM_DOCK_HEIGHT),
+            true,
+        )),
+    }
+}
+
+fn collect_panel_names_and_validate(node: &PanelState, found_names: &mut Vec<String>) -> bool {
+    match &node.info {
+        PanelInfo::Stack { sizes, axis } => {
+            if *axis > 1 || node.children.is_empty() || sizes.len() != node.children.len() {
+                return false;
+            }
+            if sizes.iter().any(|s| {
+                let val = f32::from(*s);
+                !val.is_finite() || val < 0.0
+            }) {
+                return false;
+            }
+            node.children
+                .iter()
+                .all(|child| collect_panel_names_and_validate(child, found_names))
+        }
+        PanelInfo::Tabs { active_index } => {
+            if node.children.is_empty() || *active_index >= node.children.len() {
+                return false;
+            }
+            node.children
+                .iter()
+                .all(|child| collect_panel_names_and_validate(child, found_names))
+        }
+        PanelInfo::Panel(_) => {
+            if node.panel_name == "StackPanel"
+                || node.panel_name == "TabPanel"
+                || node.panel_name.trim().is_empty()
+            {
+                return false;
+            }
+            found_names.push(node.panel_name.clone());
+            true
+        }
+    }
+}
+
+fn validate_dock_slot(
+    dock: Option<&DockState>,
+    expected_placement: DockPlacement,
+    found_names: &mut Vec<String>,
+) -> bool {
+    let Some(dock) = dock else {
+        return true;
+    };
+    let size = f32::from(dock.size());
+    if dock.placement() != expected_placement || !size.is_finite() || size <= 0.0 {
+        return false;
+    }
+    collect_panel_names_and_validate(dock.panel(), found_names)
+}
+
+pub fn validate_workspace_dock_state(state: &DockAreaState) -> bool {
+    if state.version != Some(WORKSPACE_DOCK_VERSION) {
+        return false;
+    }
+
+    let mut found_names = Vec::new();
+    if !collect_panel_names_and_validate(&state.center, &mut found_names) {
+        return false;
+    }
+    if !validate_dock_slot(state.left_dock.as_ref(), DockPlacement::Left, &mut found_names) {
+        return false;
+    }
+    if !validate_dock_slot(
+        state.right_dock.as_ref(),
+        DockPlacement::Right,
+        &mut found_names,
+    ) {
+        return false;
+    }
+    if !validate_dock_slot(
+        state.bottom_dock.as_ref(),
+        DockPlacement::Bottom,
+        &mut found_names,
+    ) {
+        return false;
+    }
+
+    if found_names.len() != WORKSPACE_DOCK_SPECS.len() {
+        return false;
+    }
+
+    WORKSPACE_DOCK_SPECS.iter().all(|spec| {
+        found_names
+            .iter()
+            .filter(|name| name.as_str() == spec.panel_name)
+            .count()
+            == 1
+    })
+}
+
+fn panel_tree_contains(node: &PanelState, target_name: &str) -> bool {
+    if node.panel_name == target_name && matches!(node.info, PanelInfo::Panel(_)) {
+        return true;
+    }
+    node.children
+        .iter()
+        .any(|child| panel_tree_contains(child, target_name))
+}
+
+fn find_panel_width_in_split(node: &PanelState, target_name: &str) -> Option<f32> {
+    match &node.info {
+        PanelInfo::Stack { sizes, axis } => {
+            if *axis == 0 {
+                for (ix, child) in node.children.iter().enumerate() {
+                    if panel_tree_contains(child, target_name) {
+                        if let Some(nested) = find_panel_width_in_split(child, target_name) {
+                            return Some(nested);
+                        }
+                        if let Some(size) = sizes.get(ix) {
+                            let w = f32::from(*size);
+                            if w.is_finite() && w > 120.0 {
+                                return Some(w);
+                            }
+                        }
+                    }
+                }
+            } else {
+                for child in &node.children {
+                    if panel_tree_contains(child, target_name) {
+                        if let Some(nested) = find_panel_width_in_split(child, target_name) {
+                            return Some(nested);
+                        }
+                    }
+                }
+            }
+            None
+        }
+        PanelInfo::Tabs { .. } | PanelInfo::Panel(_) => None,
+    }
+}
+
+pub fn extract_restored_panel_widths(state: &DockAreaState) -> (Option<f32>, Option<f32>) {
+    let feed_width = find_panel_width_in_split(&state.center, "FeedPanel");
+    let recs_width = state
+        .right_dock
+        .as_ref()
+        .map(|dock| f32::from(dock.size()))
+        .filter(|w| w.is_finite() && *w > 120.0);
+    (feed_width, recs_width)
+}
+
+pub fn register_workspace_panels(app: Entity<PinterestApp>, cx: &mut App) {
+    cx.set_global(WorkspaceDockAppContext {
+        active_build_app: Some(app.clone()),
+        weak_app: app.downgrade(),
+    });
+
+    register_panel(cx, "BoardsPanel", |_, _, cx| {
+        let app = resolve_workspace_app(cx).expect("WorkspaceDockAppContext missing for BoardsPanel");
+        panel_handle(cx.new(|cx| BoardsPanel::new(app, cx))) as Arc<dyn BasePanelView>
+    });
+    register_panel(cx, "FeedPanel", |_, _, cx| {
+        let app = resolve_workspace_app(cx).expect("WorkspaceDockAppContext missing for FeedPanel");
+        panel_handle(cx.new(|cx| FeedPanel::new(app, cx))) as Arc<dyn BasePanelView>
+    });
+    register_panel(cx, "EditorPanel", |_, _, cx| {
+        let app = resolve_workspace_app(cx).expect("WorkspaceDockAppContext missing for EditorPanel");
+        panel_handle(cx.new(|cx| EditorPanel::new(app, cx))) as Arc<dyn BasePanelView>
+    });
+    register_panel(cx, "PinDetailsPanel", |_, _, cx| {
+        let app =
+            resolve_workspace_app(cx).expect("WorkspaceDockAppContext missing for PinDetailsPanel");
+        panel_handle(cx.new(|cx| PinDetailsPanel::new(app, cx))) as Arc<dyn BasePanelView>
+    });
+    register_panel(cx, "RecommendationsPanel", |_, _, cx| {
+        let app = resolve_workspace_app(cx)
+            .expect("WorkspaceDockAppContext missing for RecommendationsPanel");
+        panel_handle(cx.new(|cx| RecommendationsPanel::new(app, cx))) as Arc<dyn BasePanelView>
+    });
+}
+
+fn apply_default_workspace_dock(
+    dock_area: &Entity<DockArea>,
     app: Entity<PinterestApp>,
     window: &mut Window,
     cx: &mut App,
-) -> (Entity<DockArea>, Rc<DockSkin>) {
-    let (dock_area, dock_skin) = DockSkin::dock_area("main-dock", Some(1), window, cx);
-
+) {
     let boards_panel = cx.new(|cx| BoardsPanel::new(app.clone(), cx));
     let feed_panel = cx.new(|cx| FeedPanel::new(app.clone(), cx));
     let editor_panel = cx.new(|cx| EditorPanel::new(app.clone(), cx));
@@ -175,6 +404,52 @@ pub fn build_workspace_dock(
             cx,
         );
     });
+}
+
+pub fn build_workspace_dock(
+    app: Entity<PinterestApp>,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Entity<DockArea>, Rc<DockSkin>) {
+    build_workspace_dock_with_state(app, None, window, cx)
+}
+
+pub fn build_workspace_dock_with_state(
+    app: Entity<PinterestApp>,
+    saved_state: Option<&DockAreaState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Entity<DockArea>, Rc<DockSkin>) {
+    let (dock_area, dock_skin) =
+        DockSkin::dock_area("main-dock", Some(WORKSPACE_DOCK_VERSION), window, cx);
+
+    register_workspace_panels(app.clone(), cx);
+
+    let restored = if let Some(state) = saved_state {
+        if validate_workspace_dock_state(state) {
+            dock_area
+                .update(cx, |area, cx| {
+                    area.set_center_min_size(
+                        size(px(CENTER_MIN_WIDTH), px(CENTER_MIN_HEIGHT)),
+                        cx,
+                    );
+                    area.load(state.clone(), window, cx)
+                })
+                .is_ok()
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    if !restored {
+        apply_default_workspace_dock(&dock_area, app, window, cx);
+    }
+
+    if cx.try_global::<WorkspaceDockAppContext>().is_some() {
+        cx.global_mut::<WorkspaceDockAppContext>().active_build_app = None;
+    }
 
     (dock_area, dock_skin)
 }

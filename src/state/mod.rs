@@ -9,10 +9,11 @@ use crate::models::{Board, FeedType, OpenPinTab, SavedAppState};
 use crate::ui::add_pin_modal::AddPinForm;
 use crate::ui::boards_list::BoardsListDelegate;
 use crate::ui::dock_panels::{
-    DEFAULT_FEED_PANEL_WIDTH, DEFAULT_RIGHT_DOCK_WIDTH, build_workspace_dock,
+    DEFAULT_FEED_PANEL_WIDTH, DEFAULT_RIGHT_DOCK_WIDTH, build_workspace_dock_with_state,
+    extract_restored_panel_widths, validate_workspace_dock_state,
 };
 use crate::ui::feed_delegate::FeedItemEntry;
-use gpui_kit::component::dock::{DockArea, DockSkin};
+use gpui_kit::component::dock::{DockArea, DockEvent, DockSkin};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::list::{ListEvent, ListState};
 use gpui_kit::component::select::{SelectItem, SelectState};
@@ -87,6 +88,7 @@ pub struct PinterestApp {
     // Разметка Dock (5 панелей)
     pub dock_area: Entity<DockArea>,
     pub _dock_skin: Rc<DockSkin>,
+    _dock_subscription: Subscription,
 
     // Левая панель: Лента пинов и поиск
     pub status_text: String,
@@ -196,12 +198,29 @@ impl PinterestApp {
             .detach();
         });
         let add_form = AddPinForm::new(window, cx);
-        let col2_width: f32 = DEFAULT_FEED_PANEL_WIDTH;
-        let (dock_area, dock_skin) = build_workspace_dock(cx.entity(), window, cx);
-
         let saved = cache.load_session();
         let has_saved = saved.is_some();
         let persisted = cache.load_app_state();
+        let saved_dock = cache.load_dock_state();
+        let (restored_feed_w, restored_recs_w) = saved_dock
+            .as_ref()
+            .filter(|state| validate_workspace_dock_state(state))
+            .map(extract_restored_panel_widths)
+            .unwrap_or((None, None));
+        let col2_width: f32 = restored_feed_w.unwrap_or(DEFAULT_FEED_PANEL_WIDTH);
+        let recs_panel_width: f32 = restored_recs_w.unwrap_or(DEFAULT_RIGHT_DOCK_WIDTH);
+
+        let (dock_area, dock_skin) = build_workspace_dock_with_state(
+            cx.entity(),
+            saved_dock.as_ref(),
+            window,
+            cx,
+        );
+        let dock_subscription = cx.subscribe(&dock_area, |this, dock_area, event, cx| {
+            if matches!(event, DockEvent::LayoutChanged) {
+                this.save_dock_state(&dock_area, cx);
+            }
+        });
 
         let mut app = Self {
             cache: cache.clone(),
@@ -210,6 +229,7 @@ impl PinterestApp {
             focus_handle: cx.focus_handle(),
             dock_area,
             _dock_skin: dock_skin,
+            _dock_subscription: dock_subscription,
             username_input: username_input.clone(),
             cookie_input: cookie_input.clone(),
             is_editing_auth: !has_saved,
@@ -233,7 +253,7 @@ impl PinterestApp {
             feed_scroll_handle: VirtualListScrollHandle::new(),
             col2_width,
             editor_viewport_size: None,
-            recs_panel_width: DEFAULT_RIGHT_DOCK_WIDTH,
+            recs_panel_width,
             repin_board_select,
             repinning_pin_id: None,
             repin_feedback: None,
@@ -273,6 +293,13 @@ impl PinterestApp {
             self.last_save_dir.clone(),
         );
         let _ = self.cache.save_app_state(&snapshot);
+    }
+
+    pub fn save_dock_state(&self, dock_area: &Entity<DockArea>, cx: &App) {
+        let state = dock_area.read(cx).dump(cx);
+        if validate_workspace_dock_state(&state) {
+            let _ = self.cache.save_dock_state(&state);
+        }
     }
 
     pub fn selected_board(&self) -> Option<Board> {
