@@ -151,6 +151,8 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
         "needs: [build-macos, build-linux, build-windows]",
         "SDKROOT",
         "gPin.app",
+        "codesign --force --deep --sign - \"$APP_DIR\"",
+        "codesign --verify --deep --strict",
         "gpin.exe",
         "gpin-macos-arm64.zip",
         "gpin-macos-arm64.dmg",
