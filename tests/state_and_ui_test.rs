@@ -4,7 +4,10 @@ use grab_pinterest::cache::AppCache;
 use grab_pinterest::models::{
     Board, BoardSection, BoardSelectionTarget, FeedType, PinData, PinRecsSource,
 };
-use grab_pinterest::state::auth::{build_board_select_items, validate_login_credentials};
+use grab_pinterest::state::auth::{
+    build_board_select_items, normalize_username_input, parse_and_normalize_cookie,
+    validate_login_credentials,
+};
 use grab_pinterest::state::feed::{
     append_unique_feed_items, filter_unseen_pins, next_feed_index, normalize_search_query,
     resolve_next_feed_pins, search_cache_board_key, FeedBatchCursor,
@@ -153,11 +156,75 @@ fn boards_list_delegate_handles_unicode_search_and_missing_ids() {
 
 #[test]
 fn auth_and_new_pin_validation_and_ui_labels_work() {
-    assert!(validate_login_credentials("", "csrftoken=1").is_err());
-    assert!(validate_login_credentials("alice", "   ").is_err());
+    // @username необязателен: пустой даёт None (автоопределение по API), @alice очищается до alice
+    assert_eq!(normalize_username_input(""), Ok(None));
+    assert_eq!(normalize_username_input("  @ "), Ok(None));
     assert_eq!(
-        validate_login_credentials("  alice ", " csrftoken=1 "),
-        Ok(("alice".to_string(), "csrftoken=1".to_string()))
+        normalize_username_input("  @Alice_1 "),
+        Ok(Some("Alice_1".to_string()))
+    );
+    assert!(normalize_username_input("alice smith").is_err());
+
+    // Сырая строка Cookie + обязательные csrftoken и _pinterest_sess
+    assert!(validate_login_credentials("", "csrftoken=1").is_err());
+    assert!(validate_login_credentials("", "_pinterest_sess=abc").is_err());
+    assert!(validate_login_credentials("alice", "   ").is_err());
+    let (user_opt, norm_cookie) = validate_login_credentials(
+        " @alice ",
+        " Cookie: \"csrftoken=tok1; _pinterest_sess=sess1; csrftoken=tok2\" ",
+    )
+    .unwrap();
+    assert_eq!(user_opt, Some("alice".to_string()));
+    assert_eq!(norm_cookie.csrf_token, "tok2");
+    assert_eq!(norm_cookie.pinterest_sess, "sess1");
+    assert_eq!(
+        norm_cookie.header,
+        "csrftoken=tok2; _pinterest_sess=sess1"
+    );
+
+    // Заголовок DevTools (cookie\ncsrftoken=...) и защита от инъекции CRLF в значениях
+    let multiline_hdr = parse_and_normalize_cookie(
+        "cookie\ncsrftoken=tok3; _pinterest_sess=sess3",
+    )
+    .unwrap();
+    assert_eq!(multiline_hdr.header, "csrftoken=tok3; _pinterest_sess=sess3");
+    assert!(parse_and_normalize_cookie("csrftoken=tok3\r\nX-Evil: 1; _pinterest_sess=s").is_err());
+
+    // Формат Copy as cURL (многострочный c -H и -b)
+    let curl_cmd = r#"curl 'https://www.pinterest.com/resource/BoardsResource/get/' \
+  -H 'accept: application/json' \
+  -H 'cookie: csrftoken="csrf_curl"; _auth=1; _pinterest_sess=sess_curl' \
+  --compressed"#;
+    let parsed_curl = parse_and_normalize_cookie(curl_cmd).unwrap();
+    assert_eq!(parsed_curl.csrf_token, "csrf_curl");
+    assert_eq!(parsed_curl.pinterest_sess, "sess_curl");
+    assert!(parsed_curl.header.contains("_auth=1"));
+
+    let curl_b = r#"curl -b 'csrftoken=b_tok; _pinterest_sess=b_sess' https://www.pinterest.com/"#;
+    let parsed_curl_b = parse_and_normalize_cookie(curl_b).unwrap();
+    assert_eq!(
+        parsed_curl_b.header,
+        "csrftoken=b_tok; _pinterest_sess=b_sess"
+    );
+    assert!(parse_and_normalize_cookie("curl https://www.pinterest.com/").is_err());
+
+    // Формат JSON (массив EditThisCookie / Cookie-Editor с фильтром домена + обёртка cookies + объект)
+    let json_arr = r#"[
+        {"domain": ".google.com", "name": "csrftoken", "value": "wrong"},
+        {"domain": ".pinterest.com", "name": "csrftoken", "value": "json_tok"},
+        {"domain": ".pinterest.com", "name": "_pinterest_sess", "value": "json_sess"}
+    ]"#;
+    let parsed_json_arr = parse_and_normalize_cookie(json_arr).unwrap();
+    assert_eq!(
+        parsed_json_arr.header,
+        "csrftoken=json_tok; _pinterest_sess=json_sess"
+    );
+
+    let json_obj = r#"{"csrftoken": "map_tok", "_pinterest_sess": "map_sess"}"#;
+    let parsed_json_obj = parse_and_normalize_cookie(json_obj).unwrap();
+    assert_eq!(
+        parsed_json_obj.header,
+        "csrftoken=map_tok; _pinterest_sess=map_sess"
     );
 
     let boards = vec![Board {

@@ -4,8 +4,9 @@ use gpui_kit::px;
 use grab_pinterest::models::PinData;
 use grab_pinterest::state::tabs::{
     OpenTabAction, TabMetaState, TabOpenMode, apply_open_pin_preview_or_new,
-    close_tabs_to_right_vec, reorder_tabs_vec, resolve_tab_open_action, retain_only_tab_idx,
-    tab_open_mode_for_click, tab_open_mode_for_click_count, tab_open_mode_for_mouse_down,
+    close_tabs_to_right_vec, next_active_tab_after_open, reorder_tabs_vec,
+    resolve_tab_open_action, retain_only_tab_idx, tab_open_mode_for_click,
+    tab_open_mode_for_click_count, tab_open_mode_for_mouse_down,
 };
 use grab_pinterest::ui::tab_bar::{
     TAB_LABEL_MAX_CHARS, TAB_MAX_WIDTH, format_pin_tab_title, tab_click_should_duplicate_count,
@@ -32,8 +33,14 @@ fn tab_open_mode_distinguishes_single_click_preview_and_double_click_new_tab() {
     assert_eq!(tab_open_mode_for_click_count(1), TabOpenMode::Preview);
     assert_eq!(tab_open_mode_for_click_count(2), TabOpenMode::NewPinnedTab);
     assert_eq!(tab_open_mode_for_click_count(3), TabOpenMode::NewPinnedTab);
-    assert_eq!(tab_open_mode_for_click(1, true), TabOpenMode::NewPinnedTab);
-    assert_eq!(tab_open_mode_for_click(0, true), TabOpenMode::NewPinnedTab);
+    assert_eq!(
+        tab_open_mode_for_click(1, true),
+        TabOpenMode::NewPinnedTabBackground
+    );
+    assert_eq!(
+        tab_open_mode_for_click(0, true),
+        TabOpenMode::NewPinnedTabBackground
+    );
     assert_eq!(tab_open_mode_for_click(1, false), TabOpenMode::Preview);
 
     let cmd_click_event = gpui_kit::MouseDownEvent {
@@ -44,7 +51,7 @@ fn tab_open_mode_distinguishes_single_click_preview_and_double_click_new_tab() {
     };
     assert_eq!(
         tab_open_mode_for_mouse_down(&cmd_click_event),
-        TabOpenMode::NewPinnedTab
+        TabOpenMode::NewPinnedTabBackground
     );
 
     let ctrl_click_event = gpui_kit::MouseDownEvent {
@@ -58,7 +65,7 @@ fn tab_open_mode_distinguishes_single_click_preview_and_double_click_new_tab() {
         if cfg!(target_os = "macos") {
             TabOpenMode::Preview
         } else {
-            TabOpenMode::NewPinnedTab
+            TabOpenMode::NewPinnedTabBackground
         }
     );
 
@@ -98,15 +105,33 @@ fn tab_open_mode_distinguishes_single_click_preview_and_double_click_new_tab() {
         OpenTabAction::AppendNew { is_preview: true }
     );
 
-    // 4. Двойной щелчок по пину (NewPinnedTab) всегда создаёт новую закреплённую вкладку,
-    //    даже если уже есть preview-таб
+    // 4. Двойной щелчок (NewPinnedTab) и CMD+ЛКМ (NewPinnedTabBackground) всегда создают новую закреплённую вкладку
     assert_eq!(
         resolve_tab_open_action(&tabs, TabOpenMode::NewPinnedTab),
         OpenTabAction::AppendNew { is_preview: false }
     );
     assert_eq!(
+        resolve_tab_open_action(&tabs, TabOpenMode::NewPinnedTabBackground),
+        OpenTabAction::AppendNew { is_preview: false }
+    );
+    assert_eq!(
         resolve_tab_open_action(&[], TabOpenMode::NewPinnedTab),
         OpenTabAction::AppendNew { is_preview: false }
+    );
+
+    // 5. Фоновая вкладка (CMD+ЛКМ) не переключает активный индекс, если активная вкладка уже была;
+    //    если открытых вкладок ещё не было — активируется первая открытая вкладка.
+    assert_eq!(
+        next_active_tab_after_open(Some(1), 3, TabOpenMode::NewPinnedTabBackground),
+        Some(1)
+    );
+    assert_eq!(
+        next_active_tab_after_open(None, 0, TabOpenMode::NewPinnedTabBackground),
+        Some(0)
+    );
+    assert_eq!(
+        next_active_tab_after_open(Some(1), 3, TabOpenMode::NewPinnedTab),
+        Some(3)
     );
 }
 
@@ -174,7 +199,8 @@ fn opening_pins_with_single_and_double_clicks_and_tab_double_click_behave_accura
     assert_eq!(tabs.len(), 2);
     assert_eq!(active, Some(1));
 
-    // 5. Cmd+левый клик (platform_modifier = true) по P1 -> добавляет ещё одну закреплённую вкладку в конец
+    // 5. Cmd+левый клик (platform_modifier = true) по P1 -> добавляет новую закреплённую вкладку в конец,
+    //    но НЕ переключается на неё (активной остаётся вкладка 1)
     active = apply_open_pin_preview_or_new(
         &mut tabs,
         active,
@@ -187,7 +213,7 @@ fn opening_pins_with_single_and_double_clicks_and_tab_double_click_behave_accura
     );
     assert_eq!(tabs.len(), 3);
     assert_eq!((tabs[2].0.as_str(), tabs[2].1), ("1", false));
-    assert_eq!(active, Some(2));
+    assert_eq!(active, Some(1));
 
     // 6. Двойной щелчок по уже открытой вкладке (даже того же пина P3) -> создаёт копию вкладки
     assert!(tab_click_should_duplicate_count(2));

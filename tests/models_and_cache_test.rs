@@ -110,7 +110,7 @@ fn feed_type_and_saved_app_state_serde_work_cleanly() {
 }
 
 #[test]
-fn session_persistence_validates_and_trims_credentials() {
+fn session_persistence_validates_trims_sets_0600_and_clears() {
     let (cache, root) = temp_cache("session");
     assert_eq!(cache.load_session(), None);
 
@@ -118,6 +118,16 @@ fn session_persistence_validates_and_trims_credentials() {
         .save_session("  alice  ", "  csrftoken=xyz; _pinterest_sess=1  ")
         .unwrap();
     assert!(cache.session_file().is_file());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(cache.session_file())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
     assert_eq!(
         cache.load_session(),
         Some((
@@ -125,6 +135,10 @@ fn session_persistence_validates_and_trims_credentials() {
             "csrftoken=xyz; _pinterest_sess=1".to_string()
         ))
     );
+
+    cache.clear_session().unwrap();
+    assert!(!cache.session_file().exists());
+    assert_eq!(cache.load_session(), None);
 
     cache.save_session("   ", "csrftoken=xyz").unwrap();
     assert_eq!(cache.load_session(), None);
@@ -135,6 +149,52 @@ fn session_persistence_validates_and_trims_credentials() {
     std::fs::write(cache.session_file(), "{invalid").unwrap();
     assert_eq!(cache.load_session(), None);
 
+    // Проверка config_dir-пути, прав 0600 и миграции легаси cred_root/rust_session.json
+    let (migrated_base, migrated_root) = temp_cache("session_config_dir");
+    let config_session = migrated_root.join("cfg_home").join("grab-pinterest").join("session.json");
+    let cfg_cache = migrated_base.with_config_session_path(&config_session);
+
+    std::fs::write(
+        cfg_cache.session_file(),
+        serde_json::json!({
+            "username": "legacy_user",
+            "cookie": "csrftoken=tok; _pinterest_sess=sess"
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        cfg_cache.load_session(),
+        Some((
+            "legacy_user".to_string(),
+            "csrftoken=tok; _pinterest_sess=sess".to_string()
+        ))
+    );
+    assert!(config_session.is_file());
+    assert!(!cfg_cache.session_file().exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let file_mode = std::fs::metadata(&config_session)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(file_mode, 0o600);
+        let dir_mode = std::fs::metadata(config_session.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+    }
+
+    cfg_cache.clear_session().unwrap();
+    assert!(!config_session.exists());
+    assert_eq!(cfg_cache.load_session(), None);
+
+    let _ = std::fs::remove_dir_all(migrated_root);
     let _ = std::fs::remove_dir_all(root);
 }
 

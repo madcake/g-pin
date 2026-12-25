@@ -83,7 +83,13 @@ pub struct PinterestApp {
     // Колонка 1: Авторизация и список досок
     pub username_input: Entity<InputState>,
     pub cookie_input: Entity<InputState>,
+    _username_input_subscription: Subscription,
+    _cookie_input_subscription: Subscription,
+    pub is_authenticated: bool,
+    pub is_logging_in: bool,
     pub is_editing_auth: bool,
+    pub auth_error: Option<String>,
+    pub auth_generation: u64,
     pub boards: Vec<Board>,
     pub boards_sidebar_tab: BoardsSidebarTab,
     pub followed_users: Vec<FollowedUser>,
@@ -175,12 +181,26 @@ pub fn resolve_selected_board_id(
 impl PinterestApp {
     pub fn new(rt: tokio::runtime::Handle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let cache = AppCache::new();
-        let username_input = cx.new(|cx| InputState::new(window, cx).placeholder("Username"));
+        let username_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("@username (необязательно)")
+        });
         let cookie_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Вставьте Cookie (Cmd+V)")
+                .placeholder("Cookie, cURL или JSON (Enter — вход)")
                 .masked(true)
         });
+        let username_input_subscription =
+            cx.subscribe_in(&username_input, window, |this, _input, event, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.login(window, cx);
+                }
+            });
+        let cookie_input_subscription =
+            cx.subscribe_in(&cookie_input, window, |this, _input, event, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.login(window, cx);
+                }
+            });
         let search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Поиск пинов по ключевым словам..."));
         let search_input_subscription =
@@ -256,7 +276,13 @@ impl PinterestApp {
             last_saved_dock_state: saved_dock,
             username_input: username_input.clone(),
             cookie_input: cookie_input.clone(),
+            _username_input_subscription: username_input_subscription,
+            _cookie_input_subscription: cookie_input_subscription,
+            is_authenticated: false,
+            is_logging_in: false,
             is_editing_auth: !has_saved,
+            auth_error: None,
+            auth_generation: 0,
             boards: Vec::new(),
             boards_sidebar_tab: BoardsSidebarTab::MyBoards,
             followed_users: Vec::new(),
@@ -268,7 +294,7 @@ impl PinterestApp {
             selected_target: None,
             boards_list,
             _boards_list_subscription: boards_list_subscription,
-            status_text: "Введите Username и Cookie".into(),
+            status_text: "Вставьте Cookie, cURL или JSON (Enter для входа)".into(),
             feed_type: FeedType::BoardPins,
             board_feed_type: FeedType::BoardPins,
             search_input,

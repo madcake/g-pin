@@ -4,6 +4,7 @@ use crate::ui::dock_panels::LEFT_DOCK_MIN_WIDTH;
 use gpui_kit::component::button::*;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::list::List;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -13,8 +14,14 @@ pub fn render_sidebar(
     app_entity: &Entity<PinterestApp>,
     cx: &App,
 ) -> impl IntoElement {
-    let username = app.username_input.read(cx).value().trim().to_string();
-    let is_logged_in = app.client.is_some() && !app.boards.is_empty();
+    let username = app
+        .username_input
+        .read(cx)
+        .value()
+        .trim()
+        .trim_start_matches('@')
+        .to_string();
+    let is_logged_in = app.is_authenticated;
     let show_auth_form = app.is_editing_auth || !is_logged_in;
     let is_following_tab = app.boards_sidebar_tab == BoardsSidebarTab::Following;
     let following_count = app.followed_users.len() + app.followed_boards.len();
@@ -37,6 +44,8 @@ pub fn render_sidebar(
     let weak_login = app_entity.downgrade();
     let weak_cancel = app_entity.downgrade();
     let weak_edit = app_entity.downgrade();
+    let weak_logout_header = app_entity.downgrade();
+    let weak_logout_form = app_entity.downgrade();
     let weak_tab_my = app_entity.downgrade();
     let weak_tab_following = app_entity.downgrade();
     let weak_refresh_following = app_entity.downgrade();
@@ -61,21 +70,46 @@ pub fn render_sidebar(
                         .gap_2()
                         .child(
                             div()
-                                .text_xs()
-                                .font_weight(FontWeight::BOLD)
-                                .child("Авторизация Pinterest"),
+                                .h_flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::BOLD)
+                                        .child("Авторизация Pinterest"),
+                                )
+                                .when(app.is_logging_in, |row| {
+                                    row.child(
+                                        div()
+                                            .h_flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(Spinner::new().xsmall())
+                                            .child("Проверка API..."),
+                                    )
+                                }),
                         )
                         .child(Input::new(&app.username_input).small())
                         .child(Input::new(&app.cookie_input).small())
                         .child(
                             div()
                                 .h_flex()
+                                .items_center()
                                 .gap_1()
                                 .child(
                                     Button::new("btn-sidebar-login")
                                         .primary()
                                         .small()
-                                        .label("Войти")
+                                        .label(if app.is_logging_in {
+                                            "Проверка..."
+                                        } else {
+                                            "Войти"
+                                        })
+                                        .loading(app.is_logging_in)
+                                        .disabled(app.is_logging_in)
                                         .on_click(move |_, window, cx| {
                                             _ = weak_login.update(cx, |this, cx| {
                                                 this.login(window, cx);
@@ -88,17 +122,44 @@ pub fn render_sidebar(
                                             .ghost()
                                             .small()
                                             .label("Отмена")
+                                            .disabled(app.is_logging_in)
                                             .on_click(move |_, _, cx| {
                                                 _ = weak_cancel.update(cx, |this, cx| {
                                                     this.is_editing_auth = false;
+                                                    this.auth_error = None;
                                                     cx.notify();
+                                                });
+                                            }),
+                                    )
+                                    .child(div().flex_1())
+                                    .child(
+                                        Button::new("btn-logout-form")
+                                            .ghost()
+                                            .small()
+                                            .label("Выйти")
+                                            .on_click(move |_, window, cx| {
+                                                _ = weak_logout_form.update(cx, |this, cx| {
+                                                    this.logout(window, cx);
                                                 });
                                             }),
                                     )
                                 }),
                         )
+                        .when_some(app.auth_error.clone(), |col, err| {
+                            col.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().danger)
+                                    .child(err),
+                            )
+                        })
                         .into_any_element()
                 } else {
+                    let display_user = if username.is_empty() {
+                        "Pinterest".to_string()
+                    } else {
+                        format!("@{}", username)
+                    };
                     div()
                         .v_flex()
                         .gap_1()
@@ -107,23 +168,43 @@ pub fn render_sidebar(
                                 .h_flex()
                                 .items_center()
                                 .justify_between()
+                                .gap_1()
                                 .child(
                                     div()
                                         .text_sm()
                                         .font_weight(FontWeight::BOLD)
-                                        .child(format!("@{}", username)),
+                                        .truncate()
+                                        .child(display_user),
                                 )
                                 .child(
-                                    Button::new("btn-edit-auth")
-                                        .ghost()
-                                        .xsmall()
-                                        .label("Сессия")
-                                        .on_click(move |_, _, cx| {
-                                            _ = weak_edit.update(cx, |this, cx| {
-                                                this.is_editing_auth = true;
-                                                cx.notify();
-                                            });
-                                        }),
+                                    div()
+                                        .h_flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            Button::new("btn-edit-auth")
+                                                .ghost()
+                                                .xsmall()
+                                                .label("Сессия")
+                                                .on_click(move |_, _, cx| {
+                                                    _ = weak_edit.update(cx, |this, cx| {
+                                                        this.is_editing_auth = true;
+                                                        this.auth_error = None;
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        )
+                                        .child(
+                                            Button::new("btn-logout")
+                                                .ghost()
+                                                .xsmall()
+                                                .label("Выйти")
+                                                .on_click(move |_, window, cx| {
+                                                    _ = weak_logout_header.update(cx, |this, cx| {
+                                                        this.logout(window, cx);
+                                                    });
+                                                }),
+                                        ),
                                 ),
                         )
                         .child(
@@ -174,7 +255,7 @@ pub fn render_sidebar(
                             });
                         }),
                 )
-                .when(is_following_tab && app.client.is_some(), |row| {
+                .when(is_following_tab && app.is_authenticated, |row| {
                     row.child(div().flex_1()).child(
                         Button::new("btn-refresh-following")
                             .ghost()

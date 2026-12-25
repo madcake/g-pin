@@ -3,7 +3,7 @@ pub mod mutations;
 pub mod parser;
 
 use crate::cache::{AppCache, CacheBucket};
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, COOKIE, ORIGIN, REFERER, USER_AGENT};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -37,12 +37,26 @@ pub struct PinterestClient {
 
 impl PinterestClient {
     pub fn build_api_headers(cookie_header: &str) -> Result<HeaderMap> {
-        let csrf_token = cookie_header
+        let trimmed_cookie = cookie_header.trim();
+        if trimmed_cookie.is_empty() {
+            return Err(anyhow!("Строка Cookie пуста."));
+        }
+        if trimmed_cookie
+            .chars()
+            .any(|c| matches!(c, '\r' | '\n' | '\0'))
+        {
+            return Err(anyhow!("Строка Cookie содержит недопустимые управляющие символы."));
+        }
+
+        let csrf_token = trimmed_cookie
             .split(';')
             .find_map(|part| {
-                part.trim()
-                    .strip_prefix("csrftoken=")
-                    .map(|val| val.trim().trim_matches('"').to_string())
+                let (k, v) = part.trim().split_once('=')?;
+                if k.trim().eq_ignore_ascii_case("csrftoken") {
+                    Some(v.trim().trim_matches('"').to_string())
+                } else {
+                    None
+                }
             })
             .unwrap_or_default();
 
@@ -62,13 +76,13 @@ impl PinterestClient {
         );
 
         if !csrf_token.is_empty() {
-            if let Ok(val) = HeaderValue::from_str(&csrf_token) {
-                api_headers.insert("X-CSRFToken", val);
-            }
+            let csrf_val = HeaderValue::from_str(&csrf_token)
+                .map_err(|_| anyhow!("Некорректное значение csrftoken для HTTP-заголовка."))?;
+            api_headers.insert("X-CSRFToken", csrf_val);
         }
-        if let Ok(val) = HeaderValue::from_str(cookie_header) {
-            api_headers.insert(COOKIE, val);
-        }
+        let cookie_val = HeaderValue::from_str(trimmed_cookie)
+            .map_err(|_| anyhow!("Некорректное значение Cookie для HTTP-заголовка."))?;
+        api_headers.insert(COOKIE, cookie_val);
         Ok(api_headers)
     }
 

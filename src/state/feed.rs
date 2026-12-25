@@ -196,12 +196,16 @@ impl PinterestApp {
 
         self.is_loading_following = true;
         self.following_error = None;
+        let auth_gen = self.auth_generation;
         cx.notify();
 
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
             let res = rt.spawn(async move { client.fetch_following().await }).await;
             let _ = this.update(cx, |state, cx| {
+                if state.auth_generation != auth_gen {
+                    return;
+                }
                 state.is_loading_following = false;
                 match res {
                     Ok(Ok((users, boards))) => {
@@ -306,6 +310,7 @@ impl PinterestApp {
         let Some(client) = self.client.clone() else {
             return;
         };
+        let auth_gen = self.auth_generation;
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
             let req_user = username.clone();
@@ -313,6 +318,9 @@ impl PinterestApp {
                 .spawn(async move { client.fetch_user_boards(&req_user).await })
                 .await;
             let _ = this.update(cx, |state, cx| {
+                if state.auth_generation != auth_gen {
+                    return;
+                }
                 state.boards_list.update(cx, |list, cx| {
                     let query = list.delegate().last_query().to_string();
                     match &res {
@@ -340,6 +348,7 @@ impl PinterestApp {
         let Some(client) = self.client.clone() else {
             return;
         };
+        let auth_gen = self.auth_generation;
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
             let req_board_id = board_id.clone();
@@ -347,6 +356,9 @@ impl PinterestApp {
                 .spawn(async move { client.fetch_board_sections(&req_board_id).await })
                 .await;
             let _ = this.update(cx, |state, cx| {
+                if state.auth_generation != auth_gen {
+                    return;
+                }
                 state.boards_list.update(cx, |list, cx| {
                     let query = list.delegate().last_query().to_string();
                     match &res {

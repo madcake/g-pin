@@ -74,8 +74,16 @@ pub fn prepare_pin_save_prompt_args(pin_id: &str, src: &Path) -> (PathBuf, Strin
 pub enum TabOpenMode {
     /// Одиночный клик / навигация: обновляет текущий preview-таб (не плодит вкладки)
     Preview,
-    /// Двойной щелчок по пину: создаёт новую закреплённую вкладку
+    /// Двойной щелчок по пину: создаёт новую закреплённую вкладку и переключается на неё
     NewPinnedTab,
+    /// CMD+ЛКМ (Ctrl+ЛКМ на Linux/Windows): создаёт новую закреплённую вкладку в фоне, без переключения
+    NewPinnedTabBackground,
+}
+
+impl TabOpenMode {
+    pub fn should_activate(self) -> bool {
+        !matches!(self, TabOpenMode::NewPinnedTabBackground)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,7 +100,9 @@ pub struct TabMetaState {
 }
 
 pub fn tab_open_mode_for_click(click_count: usize, platform_modifier: bool) -> TabOpenMode {
-    if platform_modifier || click_count >= 2 {
+    if platform_modifier {
+        TabOpenMode::NewPinnedTabBackground
+    } else if click_count >= 2 {
         TabOpenMode::NewPinnedTab
     } else {
         TabOpenMode::Preview
@@ -112,13 +122,16 @@ pub fn tab_open_mode_for_mouse_down(event: &gpui_kit::MouseDownEvent) -> TabOpen
 /// Определяет, куда должен быть открыт пин:
 /// - При `Preview`: если уже есть открытый закреплённый таб с таким же пином, он активируется;
 ///   иначе, если есть текущий `preview`-таб, заменяет его; иначе создаёт новый `preview`-таб.
-/// - При `NewPinnedTab` (двойной щелчок по пину): всегда создаёт новую закреплённую вкладку.
+/// - При `NewPinnedTab` (двойной щелчок по пину) / `NewPinnedTabBackground` (CMD+ЛКМ):
+///   всегда создаёт новую закреплённую вкладку.
 pub fn resolve_tab_open_action(
     tabs: &[TabMetaState],
     mode: TabOpenMode,
 ) -> OpenTabAction {
     match mode {
-        TabOpenMode::NewPinnedTab => OpenTabAction::AppendNew { is_preview: false },
+        TabOpenMode::NewPinnedTab | TabOpenMode::NewPinnedTabBackground => {
+            OpenTabAction::AppendNew { is_preview: false }
+        }
         TabOpenMode::Preview => {
             if let Some(preview_idx) = tabs.iter().position(|t| t.is_preview) {
                 OpenTabAction::ReplacePreviewAt(preview_idx)
@@ -126,6 +139,19 @@ pub fn resolve_tab_open_action(
                 OpenTabAction::AppendNew { is_preview: true }
             }
         }
+    }
+}
+
+/// Вычисляет новый `active_tab_idx` после открытия вкладки по индексу `opened_idx`.
+pub fn next_active_tab_after_open(
+    current_active_idx: Option<usize>,
+    opened_idx: usize,
+    mode: TabOpenMode,
+) -> Option<usize> {
+    if mode.should_activate() || current_active_idx.is_none() {
+        Some(opened_idx)
+    } else {
+        current_active_idx
     }
 }
 
@@ -143,7 +169,6 @@ pub fn apply_open_pin_preview_or_new<T>(
             .iter()
             .position(|(id, is_preview, _)| !*is_preview && id == pin_id)
         {
-            let _ = active_idx;
             return Some(pos);
         }
     }
@@ -156,11 +181,12 @@ pub fn apply_open_pin_preview_or_new<T>(
     match resolve_tab_open_action(&metas, mode) {
         OpenTabAction::ReplacePreviewAt(idx) => {
             tabs[idx] = (pin_id.to_string(), true, make_item(true));
-            Some(idx)
+            next_active_tab_after_open(active_idx, idx, mode)
         }
         OpenTabAction::AppendNew { is_preview } => {
             tabs.push((pin_id.to_string(), is_preview, make_item(is_preview)));
-            Some(tabs.len() - 1)
+            let opened_idx = tabs.len() - 1;
+            next_active_tab_after_open(active_idx, opened_idx, mode)
         }
     }
 }
@@ -741,7 +767,7 @@ impl PinterestApp {
                 self.open_tabs.len() - 1
             }
         };
-        self.active_tab_idx = Some(tab_idx);
+        self.active_tab_idx = next_active_tab_after_open(self.active_tab_idx, tab_idx, mode);
         self.persist_state();
         cx.notify();
 

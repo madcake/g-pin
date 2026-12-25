@@ -1,6 +1,7 @@
 use grab_pinterest::api::boards::{
-    parse_board_feed_response, parse_board_following_response, parse_board_sections_response,
-    parse_boards_response, parse_search_pins_response, parse_user_following_response,
+    parse_authenticated_user_response, parse_board_feed_response, parse_board_following_response,
+    parse_board_sections_response, parse_boards_response, parse_search_pins_response,
+    parse_user_following_response,
 };
 use grab_pinterest::api::mutations::{
     parse_mutation_response, CREATE_PIN_ENDPOINT, DELETE_PIN_ENDPOINT, REPIN_ENDPOINT,
@@ -879,6 +880,136 @@ fn mutations_build_expected_requests_and_handle_status_codes() {
         StatusCode::OK,
         r#"{"resource_response":{"status":"failure"}}"#,
         "репина"
+    )
+    .is_err());
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn session_verification_and_username_autodetect_work_end_to_end() {
+    let (cache, root) = temp_cache("session_verify");
+    let client = PinterestClient::new(
+        String::new(),
+        "csrftoken=csrf123; _pinterest_sess=sess123".into(),
+        cache.clone(),
+    )
+    .unwrap();
+
+    // build_api_headers должен отвергать CRLF/null инъекции и корректно ставить X-CSRFToken
+    assert!(PinterestClient::build_api_headers("csrftoken=1\r\nX-Test: 2").is_err());
+    assert!(PinterestClient::build_api_headers("   ").is_err());
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        let called_paths = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let (verified_user, boards) = client
+            .verify_session_and_boards_with("https://mock.pinterest.local", None, {
+                let paths = Arc::clone(&called_paths);
+                move |req| {
+                    let paths = Arc::clone(&paths);
+                    async move {
+                        let path = req.url().path().to_string();
+                        paths.lock().unwrap().push(path.clone());
+                        match path.as_str() {
+                            "/resource/UserSettingsResource/get/" => Ok((
+                                StatusCode::OK,
+                                json!({
+                                    "resource_response": {
+                                        "data": { "username": "auto_alice" }
+                                    }
+                                })
+                                .to_string(),
+                            )),
+                            "/resource/BoardsResource/get/" => {
+                                let source_url = req
+                                    .url()
+                                    .query_pairs()
+                                    .find(|(k, _)| k == "source_url")
+                                    .unwrap()
+                                    .1;
+                                assert_eq!(source_url, "/auto_alice/");
+                                Ok((
+                                    StatusCode::OK,
+                                    json!({
+                                        "resource_response": {
+                                            "data": [
+                                                { "id": "b1", "name": "Refs", "pin_count": 7 }
+                                            ]
+                                        }
+                                    })
+                                    .to_string(),
+                                ))
+                            }
+                            _ => Ok((StatusCode::NOT_FOUND, "missing".into())),
+                        }
+                    }
+                }
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(verified_user, "auto_alice");
+        assert_eq!(boards.len(), 1);
+        assert_eq!(boards[0].id, "b1");
+        assert_eq!(
+            called_paths.lock().unwrap().as_slice(),
+            &[
+                "/resource/UserSettingsResource/get/",
+                "/resource/BoardsResource/get/"
+            ]
+        );
+
+        // При невалидной сессии (401) проверка падает до загрузки досок и ничего не сохраняет
+        let failed_calls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let err = client
+            .verify_session_and_boards_with("https://mock.pinterest.local", Some("alice"), {
+                let calls = Arc::clone(&failed_calls);
+                move |req| {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        calls.lock().unwrap().push(req.url().path().to_string());
+                        Ok((StatusCode::UNAUTHORIZED, "{}".into()))
+                    }
+                }
+            })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("401"));
+        assert_eq!(
+            failed_calls.lock().unwrap().as_slice(),
+            &["/resource/UserSettingsResource/get/"]
+        );
+        assert_eq!(cache.load_session(), None);
+    });
+
+    // Варианты ответа UserSettingsResource и отказы
+    assert_eq!(
+        parse_authenticated_user_response(
+            StatusCode::OK,
+            r#"{"client_context":{"user":{"username":"@ctx_bob"}}}"#
+        )
+        .unwrap(),
+        "ctx_bob"
+    );
+    assert!(parse_authenticated_user_response(
+        StatusCode::OK,
+        "<!DOCTYPE html><html>login</html>"
+    )
+    .is_err());
+    assert!(parse_authenticated_user_response(
+        StatusCode::OK,
+        r#"{"client_context":{"user":{"is_anonymous":true,"username":"anon"}}}"#
+    )
+    .is_err());
+    assert!(parse_authenticated_user_response(
+        StatusCode::OK,
+        r#"{"resource_response":{"error":{"message":"Not authenticated"}}}"#
     )
     .is_err());
 

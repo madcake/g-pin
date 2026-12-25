@@ -50,6 +50,73 @@ impl PinterestClient {
             .build()?)
     }
 
+    pub fn build_session_user_request(&self, base_url: &str) -> Result<reqwest::Request> {
+        self.build_resource_get_request(
+            base_url,
+            "UserSettingsResource",
+            "get",
+            "/settings/",
+            json!({}),
+            json!({}),
+        )
+    }
+
+    pub async fn fetch_authenticated_username(&self) -> Result<String> {
+        self.fetch_authenticated_username_with("https://www.pinterest.com", |req| {
+            let client = self.clone();
+            async move { client.execute_text_request(req).await }
+        })
+        .await
+    }
+
+    pub async fn fetch_authenticated_username_with<F, Fut>(
+        &self,
+        base_url: &str,
+        executor: F,
+    ) -> Result<String>
+    where
+        F: FnOnce(reqwest::Request) -> Fut,
+        Fut: std::future::Future<Output = Result<(reqwest::StatusCode, String)>>,
+    {
+        let request = self.build_session_user_request(base_url)?;
+        let (status, body) = executor(request).await?;
+        parse_authenticated_user_response(status, &body)
+    }
+
+    pub async fn verify_session_and_boards(
+        &self,
+        preferred_username: Option<&str>,
+    ) -> Result<(String, Vec<Board>)> {
+        self.verify_session_and_boards_with(
+            "https://www.pinterest.com",
+            preferred_username,
+            |req| {
+                let client = self.clone();
+                async move { client.execute_text_request(req).await }
+            },
+        )
+        .await
+    }
+
+    pub async fn verify_session_and_boards_with<F, Fut>(
+        &self,
+        base_url: &str,
+        _preferred_username: Option<&str>,
+        executor: F,
+    ) -> Result<(String, Vec<Board>)>
+    where
+        F: Fn(reqwest::Request) -> Fut,
+        Fut: std::future::Future<Output = Result<(reqwest::StatusCode, String)>>,
+    {
+        let verified_username = self
+            .fetch_authenticated_username_with(base_url, &executor)
+            .await?;
+        let boards = self
+            .fetch_boards_with(base_url, &verified_username, &executor)
+            .await?;
+        Ok((verified_username, boards))
+    }
+
     pub async fn fetch_boards(&self) -> Result<Vec<Board>> {
         self.fetch_user_boards(&self.username).await
     }
@@ -874,6 +941,68 @@ impl PinterestClient {
         let (status, body) = executor(request).await?;
         parse_search_pins_response(status, &body)
     }
+}
+
+pub fn parse_authenticated_user_response(
+    status: reqwest::StatusCode,
+    body: &str,
+) -> Result<String> {
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        return Err(anyhow!(
+            "Сессия недействительна или истекла (HTTP {}). Обновите Cookie.",
+            status
+        ));
+    }
+    if !status.is_success() {
+        return Err(anyhow!("HTTP {} при проверке сессии Pinterest", status));
+    }
+
+    let resp: Value = serde_json::from_str(body).map_err(|_| {
+        anyhow!(
+            "Cookie недействительны или сессия истекла (HTTP {}, получен не-JSON ответ)",
+            status
+        )
+    })?;
+
+    if let Some(err_msg) = resp["resource_response"]["error"]["message"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Err(anyhow!("Ошибка авторизации Pinterest: {}", err_msg));
+    }
+    if resp["resource_response"]["status"].as_str() == Some("failure") {
+        return Err(anyhow!(
+            "Pinterest отклонил проверку сессии (status=failure)"
+        ));
+    }
+    if resp["client_context"]["user"]["is_anonymous"].as_bool() == Some(true)
+        || resp["resource"]["context"]["user"]["is_anonymous"].as_bool() == Some(true)
+    {
+        return Err(anyhow!(
+            "Сессия анонимна или истекла. Войдите в Pinterest в браузере и скопируйте свежие Cookie."
+        ));
+    }
+
+    let candidates = [
+        resp["resource_response"]["data"]["username"].as_str(),
+        resp["resource_response"]["data"]["user"]["username"].as_str(),
+        resp["resource"]["context"]["user"]["username"].as_str(),
+        resp["client_context"]["user"]["username"].as_str(),
+    ];
+
+    let username = candidates
+        .into_iter()
+        .flatten()
+        .map(|s| s.trim().trim_start_matches('@').trim())
+        .find(|s| !s.is_empty())
+        .ok_or_else(|| {
+            anyhow!(
+                "Не удалось определить @username по Cookie — возможно, сессия истекла."
+            )
+        })?;
+
+    Ok(username.to_string())
 }
 
 pub fn parse_board_object(item: &Value, default_owner_username: Option<&str>) -> Option<Board> {
