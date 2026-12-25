@@ -121,6 +121,9 @@ jobs:
             /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$APP_DIR/Contents/Info.plist"
           fi
           cp assets/AppIcon.icns "$APP_DIR/Contents/Resources/AppIcon.icns"
+          xattr -cr "$APP_DIR"
+          codesign --force --deep --sign - "$APP_DIR"
+          codesign --verify --deep --strict --verbose=2 "$APP_DIR"
           ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "dist/gpin-macos-arm64.zip"
           bash packaging/macos/build-dmg.sh \
             "$APP_DIR" \

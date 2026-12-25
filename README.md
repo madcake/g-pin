@@ -89,3 +89,7 @@ Every push and pull request runs `cargo check`, `cargo clippy -- -D warnings`, a
 Release installers and archives (`gpin-macos-arm64.dmg`, `gpin-macos-arm64.zip`, `gpin-linux-x86_64.deb`, `gpin-linux-x86_64.tar.gz`, `gpin-windows-x86_64-setup.exe`, `gpin-windows-x86_64.zip`, plus `SHA256SUMS.txt`) are built and published in **Release (`release.yml`)**:
 - **PR Merge (`pr-merge.yml`)**: Merging a pull request into `main`/`master` runs only tests and lint checks (`cargo check`, `cargo clippy`, `cargo test`), without building release binaries.
 - **Release (`release.yml`)**: Triggered when a GitHub Release is published (`release: types: [published]`), by merging a pull request into `main`/`master` (publishes prerelease `pr-<number>` with checksums and posts the release link to the PR), pushing a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`), or running the **Release** workflow manually.
+
+### macOS First Launch Note
+
+GitHub Actions builds ad-hoc sign `gPin.app` (`codesign --force --deep --sign -`), so Apple notarization is not attached. If macOS Gatekeeper warns about an unverified developer after downloading from the browser, open **System Settings -> Privacy & Security -> Open Anyway** (or run `xattr -d com.apple.quarantine /Applications/gPin.app`).
