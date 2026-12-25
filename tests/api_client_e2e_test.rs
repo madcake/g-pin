@@ -1,14 +1,14 @@
-use grab_pinterest::api::boards::{
+use gpin::api::boards::{
     parse_authenticated_user_response, parse_board_feed_response, parse_board_following_response,
     parse_board_sections_response, parse_boards_response, parse_search_pins_response,
     parse_user_following_response,
 };
-use grab_pinterest::api::mutations::{
+use gpin::api::mutations::{
     parse_mutation_response, CREATE_PIN_ENDPOINT, DELETE_PIN_ENDPOINT, REPIN_ENDPOINT,
 };
-use grab_pinterest::api::PinterestClient;
-use grab_pinterest::cache::AppCache;
-use grab_pinterest::models::{PinData, PinRecsSource};
+use gpin::api::PinterestClient;
+use gpin::cache::AppCache;
+use gpin::models::{PinData, PinRecsSource};
 use reqwest::StatusCode;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -20,7 +20,7 @@ fn temp_cache(name: &str) -> (AppCache, PathBuf) {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let root = std::env::temp_dir().join(format!(
-        "grab_pinterest_api_e2e_{}_{}_{}",
+        "gpin_api_e2e_{}_{}_{}",
         name,
         std::process::id(),
         nanos

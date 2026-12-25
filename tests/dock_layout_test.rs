@@ -3,10 +3,10 @@ use gpui_kit::component::dock::{
     PanelId, PanelInfo, PanelSource, PanelState, RootKind,
 };
 use gpui_kit::{Bounds, px, point, size};
-use grab_pinterest::cache::AppCache;
-use grab_pinterest::state::tabs::{compute_clamped_pan, compute_clamped_pan_in_viewport};
-use grab_pinterest::models::BoardsSidebarTab;
-use grab_pinterest::ui::dock_panels::{
+use gpin::cache::AppCache;
+use gpin::state::tabs::{compute_clamped_pan, compute_clamped_pan_in_viewport};
+use gpin::models::BoardsSidebarTab;
+use gpin::ui::dock_panels::{
     CENTER_MIN_HEIGHT, CENTER_MIN_WIDTH, DEFAULT_BOTTOM_DOCK_HEIGHT, DEFAULT_FEED_PANEL_WIDTH,
     DEFAULT_LEFT_DOCK_WIDTH, DEFAULT_RIGHT_DOCK_WIDTH, EDITOR_PANEL_MIN_WIDTH,
     FEED_PANEL_MIN_WIDTH, LEFT_DOCK_MIN_WIDTH, PIN_DETAILS_PANEL_MIN_WIDTH,
@@ -219,7 +219,7 @@ fn temp_dock_cache(name: &str) -> (AppCache, PathBuf) {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let root = std::env::temp_dir().join(format!(
-        "grab_pinterest_dock_{}_{}_{}",
+        "gpin_dock_{}_{}_{}",
         name,
         std::process::id(),
         nanos

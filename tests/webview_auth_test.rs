@@ -1,11 +1,11 @@
-use grab_pinterest::auth_webview::{
+use gpin::auth_webview::{
     WebViewAuthEvent, WebViewAuthWireMessage, WebViewCookieRecord,
     cookie_header_from_webview_cookies, decode_webview_auth_subprocess_output,
     decode_webview_auth_wire_message, encode_webview_auth_wire_message,
     is_pinterest_cookie_domain, is_webview_auth_subprocess_args, should_attempt_cookie_verification,
 };
-use grab_pinterest::models::Board;
-use grab_pinterest::state::auth::{
+use gpin::models::Board;
+use gpin::state::auth::{
     manual_auth_toggle_label, should_show_auth_form, validate_login_credentials,
     webview_login_button_label,
 };
@@ -179,7 +179,7 @@ fn wire_message_roundtrips_authenticated_cancelled_and_error() {
 
     assert!(decode_webview_auth_wire_message("some random webkit log line").is_none());
     assert!(matches!(
-        decode_webview_auth_wire_message("GRAB_PINTEREST_WEBVIEW_AUTH:{not_json"),
+        decode_webview_auth_wire_message("GPIN_WEBVIEW_AUTH:{not_json"),
         Some(WebViewAuthEvent::Error(_))
     ));
 }
@@ -246,13 +246,13 @@ fn verification_throttle_retries_on_changed_cookies_or_page_reload() {
 fn webview_arg_detection_only_matches_subcommand_flag() {
     assert!(!is_webview_auth_subprocess_args(&[]));
     assert!(!is_webview_auth_subprocess_args(&[
-        "grab-pinterest".into()
+        "gpin".into()
     ]));
     assert!(!is_webview_auth_subprocess_args(&[
         "--webview-auth".into()
     ]));
     assert!(is_webview_auth_subprocess_args(&[
-        "grab-pinterest".into(),
+        "gpin".into(),
         "--webview-auth".into()
     ]));
 }

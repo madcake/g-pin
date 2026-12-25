@@ -1,8 +1,8 @@
 use gpui_kit::component::IndexPath;
-use grab_pinterest::models::{
+use gpin::models::{
     Board, BoardSection, BoardSelectionTarget, BoardsSidebarTab, FollowedUser,
 };
-use grab_pinterest::ui::boards_list::{BoardsListDelegate, BoardsListEntry};
+use gpin::ui::boards_list::{BoardsListDelegate, BoardsListEntry};
 
 fn sample_boards() -> Vec<Board> {
     vec![

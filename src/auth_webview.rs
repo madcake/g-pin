@@ -10,7 +10,7 @@ pub const WEBVIEW_AUTH_ARG: &str = "--webview-auth";
 pub const WEBVIEW_AUTH_WINDOW_TITLE: &str = "Вход в Pinterest";
 pub const WEBVIEW_AUTH_WINDOW_WIDTH: f32 = 460.0;
 pub const WEBVIEW_AUTH_WINDOW_HEIGHT: f32 = 700.0;
-const AUTH_RESULT_PREFIX: &str = "GRAB_PINTEREST_WEBVIEW_AUTH:";
+const AUTH_RESULT_PREFIX: &str = "GPIN_WEBVIEW_AUTH:";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WebViewCookieRecord<'a> {

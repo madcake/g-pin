@@ -1,7 +1,7 @@
 use gpui_kit::{Point, ScrollHandle, point, px};
-use grab_pinterest::models::PinData;
-use grab_pinterest::ui::dock_panels::should_update_recs_panel_width;
-use grab_pinterest::ui::recs_grid::{
+use gpin::models::PinData;
+use gpin::ui::dock_panels::should_update_recs_panel_width;
+use gpin::ui::recs_grid::{
     RECS_CARD_CHROME_HEIGHT, RECS_CARD_TEXT_ONLY_HEIGHT, RECS_DEFAULT_PANEL_WIDTH, RECS_GRID_COLS,
     RECS_GRID_GAP_PX, RECS_MIN_ROW_SPAN, RECS_ROW_HEIGHT_PX, build_recs_grid_areas,
     build_recs_grid_areas_for_panel_width, rec_grid_item_id, recs_image_width_for_panel,
@@ -25,7 +25,7 @@ fn sample_pin(id: &str, title: &str) -> PinData {
 }
 
 fn write_temp_png(name: &str, width: u32, height: u32) -> PathBuf {
-    let dir = std::env::temp_dir().join("grab_pinterest_recs_grid_tests");
+    let dir = std::env::temp_dir().join("gpin_recs_grid_tests");
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join(name);
     let img = image::RgbaImage::new(width, height);

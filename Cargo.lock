@@ -2468,6 +2468,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpin"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs 7.0.0",
+ "embed-resource",
+ "gpui-kit",
+ "hex",
+ "image",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "reqwest 0.13.5",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tao",
+ "tokio",
+ "windows 0.62.2",
+ "wry",
+]
+
+[[package]]
 name = "gpu-allocator"
 version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3421,30 +3445,6 @@ dependencies = [
  "log",
  "rustc-hash 2.1.5",
  "which",
-]
-
-[[package]]
-name = "grab-pinterest"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "dirs 7.0.0",
- "embed-resource",
- "gpui-kit",
- "hex",
- "image",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "reqwest 0.13.5",
- "security-framework",
- "serde",
- "serde_json",
- "sha2",
- "tao",
- "tokio",
- "windows 0.62.2",
- "wry",
 ]
 
 [[package]]

@@ -1,4 +1,4 @@
-use grab_pinterest::app_icon::{
+use gpin::app_icon::{
     APP_ICON_PNG, apply_macos_dock_icon, decode_app_icon_rgba, load_window_icon,
 };
 use std::path::Path;
@@ -150,14 +150,14 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
         "x86_64-pc-windows-msvc",
         "needs: [build-macos, build-linux, build-windows]",
         "SDKROOT",
-        "Grab Pinterest.app",
-        "grab-pinterest.exe",
-        "grab-pinterest-macos-arm64.zip",
-        "grab-pinterest-macos-arm64.dmg",
-        "grab-pinterest-linux-x86_64.tar.gz",
-        "grab-pinterest-linux-x86_64.deb",
-        "grab-pinterest-windows-x86_64.zip",
-        "grab-pinterest-windows-x86_64-setup.exe",
+        "gPin.app",
+        "gpin.exe",
+        "gpin-macos-arm64.zip",
+        "gpin-macos-arm64.dmg",
+        "gpin-linux-x86_64.tar.gz",
+        "gpin-linux-x86_64.deb",
+        "gpin-windows-x86_64.zip",
+        "gpin-windows-x86_64-setup.exe",
         "packaging/macos/build-dmg.sh",
         "packaging/linux/build-deb.sh",
         "packaging\\windows\\installer.iss",
@@ -173,7 +173,7 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
 
     let mac_dmg_script = std::fs::read_to_string(manifest_dir.join("packaging/macos/build-dmg.sh"))
         .expect("packaging/macos/build-dmg.sh must exist");
-    for required in ["hdiutil create", "-volname \"Grab Pinterest\"", "/Applications"] {
+    for required in ["hdiutil create", "-volname \"gPin\"", "/Applications"] {
         assert!(
             mac_dmg_script.contains(required),
             "macOS DMG script must contain {required}"
@@ -187,7 +187,7 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
         "libwebkit2gtk-4.1-0",
         "libgtk-3-0t64 | libgtk-3-0",
         "libsoup-3.0-0",
-        "grab-pinterest.desktop",
+        "gpin.desktop",
     ] {
         assert!(
             deb_script.contains(required),
@@ -196,12 +196,12 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
     }
 
     let desktop_entry =
-        std::fs::read_to_string(manifest_dir.join("packaging/linux/grab-pinterest.desktop"))
-            .expect("packaging/linux/grab-pinterest.desktop must exist");
+        std::fs::read_to_string(manifest_dir.join("packaging/linux/gpin.desktop"))
+            .expect("packaging/linux/gpin.desktop must exist");
     for required in [
         "[Desktop Entry]",
-        "Exec=/usr/bin/grab-pinterest",
-        "Icon=grab-pinterest",
+        "Exec=/usr/bin/gpin",
+        "Icon=gpin",
     ] {
         assert!(
             desktop_entry.contains(required),
@@ -213,9 +213,9 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
         .expect("packaging/windows/installer.iss must exist");
     for required in [
         "[Setup]",
-        "OutputBaseFilename=grab-pinterest-windows-x86_64-setup",
+        "OutputBaseFilename=gpin-windows-x86_64-setup",
         "SetupIconFile=..\\..\\assets\\app_icon.ico",
-        "grab-pinterest.exe",
+        "gpin.exe",
         "[Icons]",
     ] {
         assert!(

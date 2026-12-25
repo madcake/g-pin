@@ -12,11 +12,11 @@ use std::time::SystemTime;
 
 const MIN_VALID_IMAGE_BYTES: u64 = 256;
 #[cfg(target_os = "macos")]
-const KEYCHAIN_SERVICE: &str = "com.grab-pinterest.auth";
+const KEYCHAIN_SERVICE: &str = "com.gpin.auth";
 #[cfg(target_os = "macos")]
 const KEYCHAIN_ACCOUNT: &str = "session";
 #[cfg(target_os = "windows")]
-const WINDOWS_CRED_TARGET: &str = "grab-pinterest:session";
+const WINDOWS_CRED_TARGET: &str = "gpin:session";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CacheBucket {
@@ -91,7 +91,7 @@ pub struct AppCache {
 
 impl AppCache {
     pub fn default_config_session_file() -> Option<PathBuf> {
-        dirs::config_dir().map(|dir| dir.join("grab-pinterest").join("session.json"))
+        dirs::config_dir().map(|dir| dir.join("gpin").join("session.json"))
     }
 
     pub fn new() -> Self {

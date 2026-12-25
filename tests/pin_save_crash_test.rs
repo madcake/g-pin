@@ -1,4 +1,4 @@
-use grab_pinterest::state::tabs::{
+use gpin::state::tabs::{
     SavePinOutcome, execute_pin_save, pin_save_status_message, prepare_pin_save_prompt_args,
     suggested_pin_filename,
 };
@@ -12,7 +12,7 @@ fn unique_temp_dir(name: &str) -> PathBuf {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let dir = std::env::temp_dir().join(format!(
-        "grab_pinterest_{}_{}_{}",
+        "gpin_{}_{}_{}",
         name,
         std::process::id(),
         nanos

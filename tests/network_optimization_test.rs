@@ -1,7 +1,7 @@
-use grab_pinterest::api::{DEFAULT_MAX_CONCURRENT_IMAGES, PinterestClient};
-use grab_pinterest::cache::{AppCache, CacheBucket, CacheLimits};
-use grab_pinterest::models::PinData;
-use grab_pinterest::state::tabs::should_reuse_preview_as_original;
+use gpin::api::{DEFAULT_MAX_CONCURRENT_IMAGES, PinterestClient};
+use gpin::cache::{AppCache, CacheBucket, CacheLimits};
+use gpin::models::PinData;
+use gpin::state::tabs::should_reuse_preview_as_original;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -15,7 +15,7 @@ fn temp_cache(name: &str) -> (AppCache, PathBuf) {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let root = std::env::temp_dir().join(format!(
-        "grab_pinterest_net_{}_{}_{}",
+        "gpin_net_{}_{}_{}",
         name,
         std::process::id(),
         nanos

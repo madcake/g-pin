@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=gPin
+Comment=gPin — desktop Pinterest browser, board/recommendation viewer, and downloader
+Exec=/usr/bin/gpin
+Icon=gpin
+Terminal=false
+Categories=Graphics;Network;
+StartupWMClass=gpin

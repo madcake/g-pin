@@ -1,5 +1,5 @@
-use grab_pinterest::cache::{AppCache, CacheBucket, CacheLimits};
-use grab_pinterest::models::{
+use gpin::cache::{AppCache, CacheBucket, CacheLimits};
+use gpin::models::{
     Board, BoardSection, BoardSelectionTarget, BoardsSidebarTab, FeedType, PinData, SavedAppState,
 };
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ fn temp_cache(name: &str) -> (AppCache, PathBuf) {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let root = std::env::temp_dir().join(format!(
-        "grab_pinterest_mc_{}_{}_{}",
+        "gpin_mc_{}_{}_{}",
         name,
         std::process::id(),
         nanos
@@ -151,7 +151,7 @@ fn session_persistence_validates_trims_sets_0600_and_clears() {
 
     // Проверка config_dir-пути, прав 0600 и миграции легаси cred_root/rust_session.json
     let (migrated_base, migrated_root) = temp_cache("session_config_dir");
-    let config_session = migrated_root.join("cfg_home").join("grab-pinterest").join("session.json");
+    let config_session = migrated_root.join("cfg_home").join("gpin").join("session.json");
     let cfg_cache = migrated_base.with_config_session_path(&config_session);
 
     std::fs::write(

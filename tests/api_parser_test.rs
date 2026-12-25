@@ -1,7 +1,7 @@
-use grab_pinterest::api::parser::{
+use gpin::api::parser::{
     dedupe_related_pins, parse_pin_list, parse_pin_object, parse_related_pins_data,
 };
-use grab_pinterest::models::PinData;
+use gpin::models::PinData;
 use serde_json::json;
 
 #[test]
