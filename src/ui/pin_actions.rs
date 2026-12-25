@@ -6,23 +6,45 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+pub fn can_delete_pin_in_details(app: &PinterestApp, tab: &OpenPinTab) -> bool {
+    tab.is_board_pin && app.selected_board().is_some()
+}
+
 pub fn render_pin_actions_and_meta(
     app: &PinterestApp,
     tab: &OpenPinTab,
     cx: &mut Context<PinterestApp>,
 ) -> impl IntoElement {
     let repin_pin_id = tab.pin.id.clone();
+    let delete_pin_id = tab.pin.id.clone();
+    let confirm_delete_pin_id = tab.pin.id.clone();
     let save_pin_id = tab.pin.id.clone();
     let display_img = tab.orig_path.clone().or_else(|| tab.preview_path.clone());
     let open_pin_url = tab.pin.pin_url.clone();
     let is_repinning = app.repinning_pin_id.as_deref() == Some(tab.pin.id.as_str());
     let any_repinning = app.repinning_pin_id.is_some();
+    let is_deleting = app.deleting_pin_id.as_deref() == Some(tab.pin.id.as_str());
+    let any_deleting = app.deleting_pin_id.is_some();
+    let is_confirming_delete = app.confirm_delete_pin_id.as_deref() == Some(tab.pin.id.as_str());
+    let show_delete_btn = can_delete_pin_in_details(app, tab);
+    let board_name = app
+        .selected_board()
+        .map(|b| b.name)
+        .unwrap_or_else(|| "доски".into());
     let repin_feedback = app
         .repin_feedback
         .as_ref()
         .filter(|fb| fb.pin_id == tab.pin.id)
         .cloned();
+    let delete_feedback = app
+        .delete_feedback
+        .as_ref()
+        .filter(|fb| fb.pin_id == tab.pin.id)
+        .cloned();
     let repin_btn_id: SharedString = format!("btn-repin-{}", tab.pin.id).into();
+    let delete_btn_id: SharedString = format!("btn-delete-pin-{}", tab.pin.id).into();
+    let confirm_delete_btn_id: SharedString = format!("btn-confirm-delete-pin-{}", tab.pin.id).into();
+    let cancel_delete_btn_id: SharedString = format!("btn-cancel-delete-pin-{}", tab.pin.id).into();
 
     div()
         .v_flex()
@@ -46,7 +68,7 @@ pub fn render_pin_actions_and_meta(
                         .small()
                         .icon(IconName::Plus)
                         .loading(is_repinning)
-                        .disabled(any_repinning)
+                        .disabled(any_repinning || any_deleting)
                         .label(if is_repinning {
                             "Сохранение..."
                         } else {
@@ -69,10 +91,11 @@ pub fn render_pin_actions_and_meta(
                     .child(fb.message),
             )
         })
-        // Скачать оригинал / Открыть в браузере
+        // Скачать оригинал / Открыть в браузере / Удалить с доски
         .child(
             div()
                 .h_flex()
+                .flex_wrap()
                 .gap_2()
                 .child(
                     Button::new("btn-download-orig")
@@ -93,8 +116,81 @@ pub fn render_pin_actions_and_meta(
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.open_url(&open_pin_url);
                         })),
-                ),
+                )
+                .when(show_delete_btn && !is_confirming_delete, |row| {
+                    row.child(
+                        Button::new(delete_btn_id)
+                            .outline()
+                            .small()
+                            .icon(IconName::Delete)
+                            .loading(is_deleting)
+                            .disabled(any_deleting || any_repinning)
+                            .label(if is_deleting {
+                                "Удаление..."
+                            } else {
+                                "Удалить с доски"
+                            })
+                            .on_click(cx.listener(move |state, _, _, cx| {
+                                state.request_delete_pin_confirmation(delete_pin_id.clone(), cx);
+                            })),
+                    )
+                }),
         )
+        .when(show_delete_btn && is_confirming_delete, |col| {
+            col.child(
+                div()
+                    .h_flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .p_2()
+                    .rounded_md()
+                    .bg(cx.theme().secondary)
+                    .border_1()
+                    .border_color(cx.theme().danger)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(cx.theme().foreground)
+                            .child(format!("Удалить пин с доски «{}»?", board_name)),
+                    )
+                    .child(
+                        Button::new(confirm_delete_btn_id)
+                            .danger()
+                            .xsmall()
+                            .loading(is_deleting)
+                            .disabled(any_deleting)
+                            .label("Удалить")
+                            .on_click(cx.listener(move |state, _, _, cx| {
+                                state.delete_pin_from_board(confirm_delete_pin_id.clone(), cx);
+                            })),
+                    )
+                    .child(
+                        Button::new(cancel_delete_btn_id)
+                            .ghost()
+                            .xsmall()
+                            .disabled(any_deleting)
+                            .label("Отмена")
+                            .on_click(cx.listener(|state, _, _, cx| {
+                                state.cancel_delete_pin(cx);
+                            })),
+                    ),
+            )
+        })
+        .when_some(delete_feedback, |col, fb| {
+            col.child(
+                div()
+                    .text_xs()
+                    .text_color(if fb.is_error {
+                        cx.theme().danger
+                    } else {
+                        cx.theme().success
+                    })
+                    .child(fb.message),
+            )
+        })
         // Заголовок, описание и метаданные
         .child(
             div()

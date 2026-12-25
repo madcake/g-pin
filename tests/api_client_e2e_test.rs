@@ -2,7 +2,7 @@ use grab_pinterest::api::boards::{
     parse_board_feed_response, parse_boards_response, parse_search_pins_response,
 };
 use grab_pinterest::api::mutations::{
-    parse_mutation_response, CREATE_PIN_ENDPOINT, REPIN_ENDPOINT,
+    parse_mutation_response, CREATE_PIN_ENDPOINT, DELETE_PIN_ENDPOINT, REPIN_ENDPOINT,
 };
 use grab_pinterest::api::PinterestClient;
 use grab_pinterest::cache::AppCache;
@@ -409,6 +409,14 @@ fn mutations_build_expected_requests_and_handle_status_codes() {
         CREATE_PIN_ENDPOINT,
         "https://www.pinterest.com/resource/PinResource/create/"
     );
+    assert_eq!(
+        DELETE_PIN_ENDPOINT,
+        "https://www.pinterest.com/resource/PinResource/delete/"
+    );
+
+    assert!(client
+        .build_delete_pin_request(DELETE_PIN_ENDPOINT, "   ", Some("board_7"))
+        .is_err());
 
     let api_headers = PinterestClient::build_api_headers("csrftoken=\"tok99\"; _sess=1").unwrap();
     assert_eq!(api_headers["origin"], "https://www.pinterest.com");
@@ -542,6 +550,50 @@ fn mutations_build_expected_requests_and_handle_status_codes() {
             .await
             .unwrap_err();
         assert!(create_err.to_string().contains("500"));
+
+        client
+            .delete_pin_with(
+                DELETE_PIN_ENDPOINT,
+                "pin_55",
+                Some("board_7"),
+                |req| async move {
+                    assert_eq!(req.method(), reqwest::Method::POST);
+                    assert_eq!(req.url().path(), "/resource/PinResource/delete/");
+                    let body =
+                        std::str::from_utf8(req.body().unwrap().as_bytes().unwrap()).unwrap();
+                    assert!(body.contains("source_url=%2Fpin%2Fpin_55%2F"));
+                    assert!(body.contains("pin_55"));
+                    assert!(body.contains("board_7"));
+                    Ok((
+                        StatusCode::OK,
+                        json!({ "resource_response": { "status": "success" } }).to_string(),
+                    ))
+                },
+            )
+            .await
+            .unwrap();
+
+        let delete_err = client
+            .delete_pin_with(
+                DELETE_PIN_ENDPOINT,
+                "pin_55",
+                Some("board_7"),
+                |_| async move {
+                    Ok((
+                        StatusCode::FORBIDDEN,
+                        json!({
+                            "resource_response": {
+                                "error": { "message": "Pin delete denied" }
+                            }
+                        })
+                        .to_string(),
+                    ))
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(delete_err.to_string().contains("403"));
+        assert!(delete_err.to_string().contains("Pin delete denied"));
     });
 
     assert!(parse_mutation_response(StatusCode::OK, "", "репина").is_err());

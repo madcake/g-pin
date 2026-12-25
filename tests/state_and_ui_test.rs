@@ -4,8 +4,8 @@ use grab_pinterest::models::{Board, FeedType, PinData, PinRecsSource};
 use grab_pinterest::state::auth::{build_board_select_items, validate_login_credentials};
 use grab_pinterest::state::feed::next_feed_index;
 use grab_pinterest::state::mutations::{
-    format_repin_result, should_refresh_feed_after_repin, validate_new_pin_image_url,
-    validate_repin_target,
+    format_delete_pin_result, format_repin_result, should_refresh_feed_after_repin,
+    validate_delete_pin_target, validate_new_pin_image_url, validate_repin_target,
 };
 use grab_pinterest::state::tabs::{
     append_unique_recommendations, compute_clamped_pan, compute_next_zoom,
@@ -247,6 +247,36 @@ fn repin_validation_and_feedback_formatting_work() {
         FeedType::Recommendations,
         "b42"
     ));
+}
+
+#[test]
+fn delete_pin_validation_and_feedback_formatting_work() {
+    let board = Board {
+        id: "b42".into(),
+        name: "Architecture".into(),
+        pin_count: 11,
+    };
+
+    assert!(validate_delete_pin_target(false, true, Some(board.clone()), "p1").is_err());
+    assert!(validate_delete_pin_target(true, false, Some(board.clone()), "p1").is_err());
+    assert!(validate_delete_pin_target(true, true, Some(board.clone()), "  ").is_err());
+    assert!(validate_delete_pin_target(true, true, None, "p1").is_err());
+    let validated = validate_delete_pin_target(true, true, Some(board), "p1").unwrap();
+    assert_eq!(validated.id, "b42");
+
+    let ok_fb = format_delete_pin_result("p1", "Architecture", &Ok(()));
+    assert!(!ok_fb.is_error);
+    assert_eq!(ok_fb.pin_id, "p1");
+    assert!(ok_fb.message.contains("Architecture"));
+
+    let err_fb = format_delete_pin_result(
+        "p1",
+        "Architecture",
+        &Err(anyhow::anyhow!("HTTP 403 Forbidden")),
+    );
+    assert!(err_fb.is_error);
+    assert_eq!(err_fb.pin_id, "p1");
+    assert!(err_fb.message.contains("403"));
 }
 
 #[test]

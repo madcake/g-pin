@@ -16,6 +16,7 @@ use tokio::task::JoinSet;
 const MIN_VALID_IMAGE_BYTES: u64 = 256;
 pub const REPIN_ENDPOINT: &str = "https://www.pinterest.com/resource/RepinResource/create/";
 pub const CREATE_PIN_ENDPOINT: &str = "https://www.pinterest.com/resource/PinResource/create/";
+pub const DELETE_PIN_ENDPOINT: &str = "https://www.pinterest.com/resource/PinResource/delete/";
 static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub fn parse_mutation_response(
@@ -286,6 +287,68 @@ impl PinterestClient {
         )?;
         let (status, body) = executor(req).await?;
         parse_mutation_response(status, &body, "создания пина")
+    }
+
+    pub fn build_delete_pin_request(
+        &self,
+        post_url: &str,
+        pin_id: &str,
+        board_id: Option<&str>,
+    ) -> Result<reqwest::Request> {
+        let pin_id = pin_id.trim();
+        if pin_id.is_empty() {
+            return Err(anyhow!("Не указан ID пина для удаления"));
+        }
+
+        let mut options = json!({
+            "id": pin_id,
+        });
+        if let Some(board_id) = board_id.map(str::trim).filter(|id| !id.is_empty()) {
+            options["board_id"] = json!(board_id);
+        }
+
+        let data_param = json!({
+            "options": options,
+            "context": {}
+        });
+
+        Ok(self
+            .http
+            .post(post_url)
+            .form(&[
+                ("source_url", format!("/pin/{}/", pin_id)),
+                ("data", data_param.to_string()),
+            ])
+            .build()?)
+    }
+
+    pub async fn delete_pin(&self, pin_id: &str, board_id: Option<&str>) -> Result<()> {
+        self.delete_pin_with(DELETE_PIN_ENDPOINT, pin_id, board_id, |req| {
+            let client = self.clone();
+            async move {
+                let res = client.http.execute(req).await?;
+                let status = res.status();
+                let body = res.text().await?;
+                Ok((status, body))
+            }
+        })
+        .await
+    }
+
+    pub async fn delete_pin_with<F, Fut>(
+        &self,
+        post_url: &str,
+        pin_id: &str,
+        board_id: Option<&str>,
+        executor: F,
+    ) -> Result<()>
+    where
+        F: FnOnce(reqwest::Request) -> Fut,
+        Fut: Future<Output = Result<(reqwest::StatusCode, String)>>,
+    {
+        let req = self.build_delete_pin_request(post_url, pin_id, board_id)?;
+        let (status, body) = executor(req).await?;
+        parse_mutation_response(status, &body, "удаления пина")
     }
 
     async fn fetch_image_bytes(&self, url: &str) -> Result<Vec<u8>> {

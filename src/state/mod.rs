@@ -39,6 +39,13 @@ pub struct RepinFeedback {
     pub message: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeletePinFeedback {
+    pub pin_id: String,
+    pub is_error: bool,
+    pub message: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct BoardSelectItem {
     pub board: Board,
@@ -90,6 +97,9 @@ pub struct PinterestApp {
     pub repin_board_select: Entity<SelectState<Vec<BoardSelectItem>>>,
     pub repinning_pin_id: Option<String>,
     pub repin_feedback: Option<RepinFeedback>,
+    pub deleting_pin_id: Option<String>,
+    pub confirm_delete_pin_id: Option<String>,
+    pub delete_feedback: Option<DeletePinFeedback>,
     pub open_tabs: Vec<OpenPinTab>,
     pub active_tab_idx: Option<usize>,
     pub tab_bar_scroll: ScrollHandle,
@@ -197,6 +207,9 @@ impl PinterestApp {
             repin_board_select,
             repinning_pin_id: None,
             repin_feedback: None,
+            deleting_pin_id: None,
+            confirm_delete_pin_id: None,
+            delete_feedback: None,
             open_tabs: Vec::new(),
             active_tab_idx: None,
             tab_bar_scroll: ScrollHandle::new(),

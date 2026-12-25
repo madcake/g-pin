@@ -1,4 +1,4 @@
-use super::{PinterestApp, RepinFeedback};
+use super::{DeletePinFeedback, PinterestApp, RepinFeedback};
 use crate::models::{Board, FeedType};
 use gpui_kit::*;
 
@@ -52,6 +52,43 @@ pub fn should_refresh_feed_after_repin(
     repin_succeeded
         && feed_type == FeedType::BoardPins
         && selected_board_id == Some(target_board_id)
+}
+
+pub fn validate_delete_pin_target(
+    has_client: bool,
+    is_board_pin: bool,
+    selected_board: Option<Board>,
+    pin_id: &str,
+) -> std::result::Result<Board, &'static str> {
+    if !has_client {
+        return Err("Сначала войдите в аккаунт Pinterest.");
+    }
+    if pin_id.trim().is_empty() {
+        return Err("Некорректный ID пина для удаления.");
+    }
+    if !is_board_pin {
+        return Err("Удалять с доски можно только пины, открытые из доски.");
+    }
+    selected_board.ok_or("Выберите доску, с которой нужно удалить пин.")
+}
+
+pub fn format_delete_pin_result(
+    pin_id: &str,
+    board_name: &str,
+    result: &anyhow::Result<()>,
+) -> DeletePinFeedback {
+    match result {
+        Ok(()) => DeletePinFeedback {
+            pin_id: pin_id.to_string(),
+            is_error: false,
+            message: format!("Пин удалён с доски «{}»", board_name),
+        },
+        Err(e) => DeletePinFeedback {
+            pin_id: pin_id.to_string(),
+            is_error: true,
+            message: format!("{}", e),
+        },
+    }
 }
 
 impl PinterestApp {
@@ -134,6 +171,105 @@ impl PinterestApp {
                     &board_id,
                 ) {
                     s.start_new_feed(true, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn request_delete_pin_confirmation(&mut self, pin_id: String, cx: &mut Context<Self>) {
+        if self.deleting_pin_id.is_some() {
+            return;
+        }
+        self.delete_feedback = None;
+        self.confirm_delete_pin_id = Some(pin_id);
+        cx.notify();
+    }
+
+    pub fn cancel_delete_pin(&mut self, cx: &mut Context<Self>) {
+        self.confirm_delete_pin_id = None;
+        cx.notify();
+    }
+
+    pub fn delete_pin_from_board(&mut self, pin_id: String, cx: &mut Context<Self>) {
+        if self.deleting_pin_id.is_some() {
+            return;
+        }
+
+        let is_board_pin = self
+            .open_tabs
+            .iter()
+            .find(|t| t.pin.id == pin_id)
+            .map(|t| t.is_board_pin)
+            .unwrap_or(false);
+
+        let board = match validate_delete_pin_target(
+            self.client.is_some(),
+            is_board_pin,
+            self.selected_board(),
+            &pin_id,
+        ) {
+            Ok(board) => board,
+            Err(msg) => {
+                self.confirm_delete_pin_id = None;
+                self.status_text = msg.into();
+                self.delete_feedback = Some(DeletePinFeedback {
+                    pin_id,
+                    is_error: true,
+                    message: msg.into(),
+                });
+                cx.notify();
+                return;
+            }
+        };
+
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+
+        let board_id = board.id;
+        let board_name = board.name;
+        let rt = self.rt.clone();
+        let cache = self.cache.clone();
+
+        self.confirm_delete_pin_id = None;
+        self.deleting_pin_id = Some(pin_id.clone());
+        self.delete_feedback = None;
+        self.status_text = format!("Удаление с «{}»...", board_name);
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let board_id_req = board_id.clone();
+            let pin_id_req = pin_id.clone();
+            let res = rt
+                .spawn(async move { client.delete_pin(&pin_id_req, Some(&board_id_req)).await })
+                .await;
+
+            let outcome: anyhow::Result<()> = match res {
+                Ok(inner) => inner,
+                Err(e) => Err(anyhow::anyhow!("Сбой задачи: {}", e)),
+            };
+            if outcome.is_ok() {
+                cache.clear_feed(&board_id, "pins");
+            }
+            let feedback = format_delete_pin_result(&pin_id, &board_name, &outcome);
+
+            let _ = this.update(cx, |s, cx| {
+                s.deleting_pin_id = None;
+                s.status_text = feedback.message.clone();
+                if outcome.is_ok() {
+                    s.delete_feedback = None;
+                    if let Some(pos) = s.open_tabs.iter().position(|t| t.pin.id == pin_id) {
+                        s.close_tab(pos, cx);
+                    }
+                    if s.selected_board_id.as_deref() == Some(board_id.as_str())
+                        && s.feed_type == FeedType::BoardPins
+                    {
+                        s.start_new_feed(true, cx);
+                    }
+                } else {
+                    s.delete_feedback = Some(feedback);
                 }
                 cx.notify();
             });
