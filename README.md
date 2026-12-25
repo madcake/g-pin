@@ -24,7 +24,7 @@ Fast, GPU-accelerated desktop client for browsing Pinterest boards, exploring re
   - `Cmd+Q` / `Ctrl+Q` — quit
 - **Local Caching & Session Persistence**:
   - Singleflight in-flight image deduplication + bounded concurrent preview fetching (`cache/images/`).
-  - Bounded LRU-evicting disk cache with dedicated separate storage for board pins (`cache/board_pins/feeds/`, `cache/board_pins/images/`) isolated from recommendation feeds/images (`cache/feeds/`, `cache/images/`), plus session/app state persistence (`cred_root/rust_session.json`, `cred_root/app_state.json`).
+  - Bounded LRU-evicting disk cache stored in OS-specific gPin directories (macOS: `~/.gpin/`, Linux: `~/.local/share/gpin/` & `~/.cache/gpin/`, Windows: `%LOCALAPPDATA%\gpin\`) with dedicated storage for board pins (`board_pins/feeds/`, `board_pins/images/`) isolated from recommendation feeds/images (`feeds/`, `images/`), plus app state persistence (`app_state.json`, `dock_layout.json`) and OS keychain / `0600` session storage.
 - **Cross-Platform Desktop Support**:
   - Native macOS Dock icon + `.app` bundle metadata and Windows `.exe` embedded `.ico` resource built via GitHub Actions for macOS (`arm64`, `x86_64`) and Windows (`x86_64`).
 
@@ -38,7 +38,7 @@ gPin uses your existing Pinterest web session via built-in WebView login (**Во
    - the full `Cookie` header string (must include `csrftoken` and session cookies)
 3. Paste them into the sidebar login form and click **Войти**.
 
-Credentials are stored locally in `cred_root/rust_session.json` and should never be committed.
+Credentials are stored in the OS Keychain / Credential Manager on macOS & Windows (with `0600` file fallback in `~/.gpin/session.json` on macOS, `~/.config/gpin/session.json` on Linux, and `%APPDATA%\gpin\session.json` on Windows) and should never be committed.
 
 ## Build & Run
 

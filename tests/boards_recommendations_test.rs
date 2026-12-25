@@ -62,10 +62,14 @@ fn extract_bookmark_supports_resource_response_and_resource_options() {
 
 #[test]
 fn board_recommendations_request_and_response_handle_reset_and_pagination() {
+    let temp_root = std::env::temp_dir().join(format!(
+        "gpin_board_recs_test_{}",
+        std::process::id()
+    ));
     let client = PinterestClient::new(
         "testuser".to_string(),
         "csrftoken=abc".to_string(),
-        AppCache::new(),
+        AppCache::with_root(&temp_root),
     )
     .unwrap();
 

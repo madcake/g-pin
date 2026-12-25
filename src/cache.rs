@@ -89,27 +89,107 @@ pub struct AppCache {
     evict_lock: Arc<Mutex<()>>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OsStorageDirs {
+    pub data_dir: PathBuf,
+    pub cache_dir: PathBuf,
+    pub session_file: PathBuf,
+}
+
 impl AppCache {
     pub fn default_config_session_file() -> Option<PathBuf> {
-        dirs::config_dir().map(|dir| dir.join("gpin").join("session.json"))
+        Some(Self::resolve_os_storage_dirs_for(
+            cfg!(target_os = "macos"),
+            dirs::home_dir(),
+            dirs::data_local_dir(),
+            dirs::cache_dir(),
+            dirs::config_dir(),
+        ).session_file)
+    }
+
+    pub fn default_storage_dirs() -> OsStorageDirs {
+        Self::resolve_os_storage_dirs_for(
+            cfg!(target_os = "macos"),
+            dirs::home_dir(),
+            dirs::data_local_dir(),
+            dirs::cache_dir(),
+            dirs::config_dir(),
+        )
+    }
+
+    pub fn resolve_os_storage_dirs_for(
+        is_macos: bool,
+        home_dir: Option<PathBuf>,
+        data_local_dir: Option<PathBuf>,
+        cache_dir: Option<PathBuf>,
+        config_dir: Option<PathBuf>,
+    ) -> OsStorageDirs {
+        if is_macos {
+            let root = home_dir
+                .map(|h| h.join(".gpin"))
+                .or_else(|| data_local_dir.clone().map(|d| d.join("gpin")))
+                .unwrap_or_else(|| PathBuf::from(".gpin"));
+            return OsStorageDirs {
+                data_dir: root.clone(),
+                cache_dir: root.join("cache"),
+                session_file: root.join("session.json"),
+            };
+        }
+
+        let fallback_root = home_dir
+            .map(|h| h.join(".gpin"))
+            .unwrap_or_else(|| PathBuf::from(".gpin"));
+
+        let data_dir = data_local_dir
+            .map(|d| d.join("gpin"))
+            .unwrap_or_else(|| fallback_root.clone());
+        let cache_dir = cache_dir
+            .map(|c| c.join("gpin"))
+            .unwrap_or_else(|| data_dir.join("cache"));
+        let session_file = config_dir
+            .map(|c| c.join("gpin").join("session.json"))
+            .unwrap_or_else(|| data_dir.join("session.json"));
+
+        OsStorageDirs {
+            data_dir,
+            cache_dir,
+            session_file,
+        }
     }
 
     pub fn new() -> Self {
-        let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let mut cache = Self::with_root(base);
-        cache.config_session_file = Self::default_config_session_file();
-        cache.use_os_keychain = cfg!(any(target_os = "macos", target_os = "windows"));
+        let storage = Self::default_storage_dirs();
+        let legacy_base = std::env::current_dir().ok();
+        let cache = Self::with_storage_dirs(
+            storage.data_dir,
+            storage.cache_dir,
+            Some(storage.session_file),
+            cfg!(any(target_os = "macos", target_os = "windows")),
+        );
+        if let Some(legacy_root) = legacy_base {
+            cache.migrate_legacy_dir_if_needed(&legacy_root);
+        }
         cache.enforce_all_limits();
         cache
     }
 
     pub fn with_root(base: impl AsRef<Path>) -> Self {
         let base = base.as_ref();
-        let cred_dir = base.join("cred_root");
-        let feeds_dir = base.join("cache").join("feeds");
-        let images_dir = base.join("cache").join("images");
-        let board_feeds_dir = base.join("cache").join("board_pins").join("feeds");
-        let board_images_dir = base.join("cache").join("board_pins").join("images");
+        Self::with_storage_dirs(base.join("cred_root"), base.join("cache"), None, false)
+    }
+
+    pub fn with_storage_dirs(
+        data_dir: impl AsRef<Path>,
+        cache_dir: impl AsRef<Path>,
+        config_session_file: Option<PathBuf>,
+        use_os_keychain: bool,
+    ) -> Self {
+        let cred_dir = data_dir.as_ref().to_path_buf();
+        let cache_root = cache_dir.as_ref();
+        let feeds_dir = cache_root.join("feeds");
+        let images_dir = cache_root.join("images");
+        let board_feeds_dir = cache_root.join("board_pins").join("feeds");
+        let board_images_dir = cache_root.join("board_pins").join("images");
 
         let _ = fs::create_dir_all(&cred_dir);
         let _ = fs::create_dir_all(&feeds_dir);
@@ -124,9 +204,45 @@ impl AppCache {
             board_feeds_dir,
             board_images_dir,
             limits: CacheLimits::default(),
-            config_session_file: None,
-            use_os_keychain: false,
+            config_session_file,
+            use_os_keychain,
             evict_lock: Arc::new(Mutex::new(())),
+        }
+    }
+
+    pub fn migrate_legacy_dir_if_needed(&self, legacy_base: &Path) {
+        let legacy_cred = legacy_base.join("cred_root");
+        if legacy_cred != self.cred_dir && legacy_cred.is_dir() {
+            migrate_file_if_missing(&legacy_cred.join("app_state.json"), &self.app_state_file());
+            migrate_file_if_missing(&legacy_cred.join("dock_layout.json"), &self.dock_state_file());
+
+            let legacy_session = legacy_cred.join("rust_session.json");
+            if legacy_session.is_file() {
+                if let Ok(raw) = fs::read_to_string(&legacy_session) {
+                    if let Some((user, cookie)) = parse_session_json(&raw) {
+                        if self.load_session().is_none() && self.save_session(&user, &cookie).is_ok() {
+                            let _ = fs::remove_file(&legacy_session);
+                        }
+                    }
+                }
+            }
+        }
+
+        let legacy_cache = legacy_base.join("cache");
+        let target_cache = self.feeds_dir.parent().map(Path::to_path_buf);
+        if let Some(target_cache) = target_cache {
+            if legacy_cache != target_cache && legacy_cache.is_dir() {
+                migrate_dir_files_if_missing(&legacy_cache.join("feeds"), &self.feeds_dir);
+                migrate_dir_files_if_missing(&legacy_cache.join("images"), &self.images_dir);
+                migrate_dir_files_if_missing(
+                    &legacy_cache.join("board_pins").join("feeds"),
+                    &self.board_feeds_dir,
+                );
+                migrate_dir_files_if_missing(
+                    &legacy_cache.join("board_pins").join("images"),
+                    &self.board_images_dir,
+                );
+            }
         }
     }
 
@@ -767,6 +883,48 @@ fn load_session_from_os_keychain() -> Option<String> {
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn delete_session_from_os_keychain() {}
+
+fn migrate_file_if_missing(src: &Path, dst: &Path) {
+    if !src.is_file() || dst.exists() {
+        return;
+    }
+    if let Some(parent) = dst.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if fs::rename(src, dst).is_err() && fs::copy(src, dst).is_ok() {
+        let _ = fs::remove_file(src);
+    }
+}
+
+fn migrate_dir_files_if_missing(src_dir: &Path, dst_dir: &Path) {
+    let Ok(entries) = fs::read_dir(src_dir) else {
+        return;
+    };
+    let _ = fs::create_dir_all(dst_dir);
+    for entry in entries.flatten() {
+        let src = entry.path();
+        if is_temp_cache_file(&src) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let Some(name) = src.file_name() else {
+            continue;
+        };
+        let dst = dst_dir.join(name);
+        if dst.exists() {
+            let _ = fs::remove_file(&src);
+            continue;
+        }
+        if fs::rename(&src, &dst).is_err() && fs::copy(&src, &dst).is_ok() {
+            let _ = fs::remove_file(&src);
+        }
+    }
+}
 
 fn is_temp_cache_file(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
