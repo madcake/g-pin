@@ -27,19 +27,9 @@ env:
 
 jobs:
   test:
-    name: Verify (${{ matrix.name }})
+    name: Verify (Linux x86_64)
     if: github.event_name != 'pull_request' || github.event.pull_request.merged == true
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: true
-      matrix:
-        include:
-          - name: macOS (ARM64)
-            os: macos-15
-          - name: Linux (x86_64)
-            os: ubuntu-latest
-          - name: Windows (x86_64)
-            os: windows-latest
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
@@ -48,7 +38,6 @@ jobs:
           ref: ${{ github.event_name == 'pull_request' && github.base_ref || github.ref }}
 
       - name: Install Linux system dependencies
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \

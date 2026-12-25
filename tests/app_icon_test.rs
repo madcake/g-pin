@@ -59,9 +59,7 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
     let ci_workflow =
         std::fs::read_to_string(&ci_workflow_path).expect(".github/workflows/ci.yml must exist");
     for required in [
-        "os: macos-15",
-        "os: ubuntu-latest",
-        "os: windows-latest",
+        "runs-on: ubuntu-latest",
         "actions/checkout@v6",
         "Swatinem/rust-cache@v2",
         "cargo check",
@@ -73,19 +71,22 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
             "CI workflow must contain {required}"
         );
     }
-    for forbidden in ["cargo build --release", "upload-artifact"] {
+    for forbidden in [
+        "macos-15",
+        "windows-latest",
+        "cargo build --release",
+        "upload-artifact",
+    ] {
         assert!(
             !ci_workflow.contains(forbidden),
-            "CI workflow must not build release artifacts on each commit ({forbidden})"
+            "CI workflow must run tests only on Linux and not build release artifacts ({forbidden})"
         );
     }
 
     let pr_merge_workflow = std::fs::read_to_string(&pr_merge_workflow_path)
         .expect(".github/workflows/pr-merge.yml must exist");
     for required in [
-        "os: macos-15",
-        "os: ubuntu-latest",
-        "os: windows-latest",
+        "runs-on: ubuntu-latest",
         "types: [closed]",
         "github.event.pull_request.merged == true",
         "actions/checkout@v6",
@@ -100,6 +101,8 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
         );
     }
     for forbidden in [
+        "macos-15",
+        "windows-latest",
         "cargo build --release",
         "upload-artifact",
         "gh release create",
@@ -107,12 +110,22 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
     ] {
         assert!(
             !pr_merge_workflow.contains(forbidden),
-            "PR merge workflow must only run tests and not build/publish releases ({forbidden})"
+            "PR merge workflow must run tests only on Linux and not build/publish releases ({forbidden})"
         );
     }
 
     let release_workflow = std::fs::read_to_string(&release_workflow_path)
         .expect(".github/workflows/release.yml must exist");
+    let release_test_section = release_workflow
+        .split("  build-macos:")
+        .next()
+        .expect("release.yml must define test job before build-macos");
+    assert!(release_test_section.contains("runs-on: ubuntu-latest"));
+    assert!(
+        !release_test_section.contains("macos-15")
+            && !release_test_section.contains("windows-latest"),
+        "Release test job must run only on Linux"
+    );
     for required in [
         "macos-15",
         "ubuntu-latest",

@@ -16,25 +16,14 @@ env:
 
 jobs:
   lint-and-test:
-    name: Test (${{ matrix.name }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: macOS (ARM64)
-            os: macos-15
-          - name: Linux (x86_64)
-            os: ubuntu-latest
-          - name: Windows (x86_64)
-            os: windows-latest
+    name: Test (Linux x86_64)
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
 
       - name: Install Linux system dependencies
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
