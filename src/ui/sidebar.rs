@@ -1,3 +1,4 @@
+use crate::models::BoardsSidebarTab;
 use crate::state::PinterestApp;
 use gpui_kit::component::button::*;
 use gpui_kit::component::input::Input;
@@ -14,9 +15,30 @@ pub fn render_sidebar(
     let username = app.username_input.read(cx).value().trim().to_string();
     let is_logged_in = app.client.is_some() && !app.boards.is_empty();
     let show_auth_form = app.is_editing_auth || !is_logged_in;
+    let is_following_tab = app.boards_sidebar_tab == BoardsSidebarTab::Following;
+    let following_count = app.followed_users.len() + app.followed_boards.len();
+    let my_boards_label = if app.boards.is_empty() {
+        "Мои доски".to_string()
+    } else {
+        format!("Мои ({})", app.boards.len())
+    };
+    let following_label = if app.following_loaded {
+        format!("Подписки ({})", following_count)
+    } else {
+        "Подписки".to_string()
+    };
+    let search_placeholder = if is_following_tab {
+        "Поиск авторов, досок, поддосок..."
+    } else {
+        "Поиск досок и поддосок..."
+    };
+
     let weak_login = app_entity.downgrade();
     let weak_cancel = app_entity.downgrade();
     let weak_edit = app_entity.downgrade();
+    let weak_tab_my = app_entity.downgrade();
+    let weak_tab_following = app_entity.downgrade();
+    let weak_refresh_following = app_entity.downgrade();
 
     div()
         .v_flex()
@@ -106,28 +128,97 @@ pub fn render_sidebar(
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(format!("Досок: {}", app.boards.len())),
+                                .child(if app.following_loaded {
+                                    format!(
+                                        "Досок: {} · Подписок: {}",
+                                        app.boards.len(),
+                                        following_count
+                                    )
+                                } else {
+                                    format!("Досок: {}", app.boards.len())
+                                }),
                         )
                         .into_any_element()
                 }),
         )
-        // --- Заголовок списка досок ---
+        // --- Переключатель «Мои доски» / «Подписки» ---
         .child(
             div()
-                .px_3()
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .px_2()
                 .pt_2()
                 .pb_1()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(cx.theme().muted_foreground)
-                .child("МОИ ДОСКИ"),
+                .child(
+                    Button::new("btn-boards-tab-my")
+                        .map(|b| if !is_following_tab { b.primary() } else { b.ghost() })
+                        .xsmall()
+                        .label(my_boards_label)
+                        .on_click(move |_, _, cx| {
+                            _ = weak_tab_my.update(cx, |this, cx| {
+                                this.switch_boards_sidebar_tab(BoardsSidebarTab::MyBoards, cx);
+                            });
+                        }),
+                )
+                .child(
+                    Button::new("btn-boards-tab-following")
+                        .map(|b| if is_following_tab { b.primary() } else { b.ghost() })
+                        .xsmall()
+                        .label(following_label)
+                        .on_click(move |_, _, cx| {
+                            _ = weak_tab_following.update(cx, |this, cx| {
+                                this.switch_boards_sidebar_tab(BoardsSidebarTab::Following, cx);
+                            });
+                        }),
+                )
+                .when(is_following_tab && app.client.is_some(), |row| {
+                    row.child(div().flex_1()).child(
+                        Button::new("btn-refresh-following")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::RefreshCw)
+                            .loading(app.is_loading_following)
+                            .on_click(move |_, _, cx| {
+                                _ = weak_refresh_following.update(cx, |this, cx| {
+                                    this.load_following(true, cx);
+                                });
+                            }),
+                    )
+                }),
         )
-        // --- Список досок на базе gpui-kit List ---
+        .when(is_following_tab && app.is_loading_following, |col| {
+            col.child(
+                div()
+                    .px_3()
+                    .pb_1()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Загрузка подписок..."),
+            )
+        })
+        .when_some(
+            is_following_tab
+                .then_some(app.following_error.as_ref())
+                .flatten()
+                .cloned(),
+            |col, err| {
+                col.child(
+                    div()
+                        .px_3()
+                        .pb_1()
+                        .text_xs()
+                        .text_color(cx.theme().danger)
+                        .child(err),
+                )
+            },
+        )
+        // --- Список досок, подписок и поддосок на базе gpui-kit List ---
         .child(
             div().flex_1().w_full().min_h_0().child(
                 List::new(&app.boards_list)
                     .small()
-                    .search_placeholder("Поиск досок...")
+                    .search_placeholder(search_placeholder)
                     .px_1()
                     .pb_2(),
             ),

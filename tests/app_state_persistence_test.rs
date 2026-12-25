@@ -73,11 +73,15 @@ fn resolve_selected_board_id_prefers_saved_and_falls_back_to_first() {
             id: "b1".into(),
             name: "First".into(),
             pin_count: 10,
+            section_count: 0,
+            owner_username: None,
         },
         Board {
             id: "b2".into(),
             name: "Second".into(),
             pin_count: 20,
+            section_count: 2,
+            owner_username: Some("alice".into()),
         },
     ];
 

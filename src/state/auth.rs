@@ -78,8 +78,30 @@ impl PinterestApp {
                         );
                         state.boards = boards.clone();
                         state.selected_board_id = restored_board_id.clone();
+                        state.selected_target = restored_board_id
+                            .as_deref()
+                            .and_then(|id| boards.iter().find(|b| b.id == id))
+                            .cloned()
+                            .map(crate::models::BoardSelectionTarget::Board);
+                        state.following_loaded = false;
+                        state.followed_users.clear();
+                        state.followed_boards.clear();
+                        state.following_error = None;
                         state.boards_list.update(cx, |list, cx| {
-                            list.delegate_mut().set_boards(boards, "");
+                            let target_key = state
+                                .selected_target
+                                .as_ref()
+                                .map(|t| match t {
+                                    crate::models::BoardSelectionTarget::Board(b) => {
+                                        format!("board:{}", b.id)
+                                    }
+                                    crate::models::BoardSelectionTarget::Section {
+                                        section, ..
+                                    } => format!("section:{}", section.id),
+                                });
+                            let delegate = list.delegate_mut();
+                            delegate.set_boards(boards, "");
+                            delegate.set_active_target_key(target_key);
                             let selected_ix = restored_board_id
                                 .as_deref()
                                 .and_then(|id| list.delegate().index_of_board(id));

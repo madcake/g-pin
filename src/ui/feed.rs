@@ -1,4 +1,4 @@
-use crate::models::FeedType;
+use crate::models::{BoardSelectionTarget, FeedType};
 use crate::state::PinterestApp;
 use crate::ui::add_pin_modal::render_add_pin_modal;
 use crate::ui::feed_delegate::render_feed_virtual_list;
@@ -11,6 +11,7 @@ use gpui_kit::*;
 pub fn feed_mode_label(feed_type: FeedType) -> &'static str {
     match feed_type {
         FeedType::BoardPins => "Пины доски",
+        FeedType::SectionPins => "Поддоска",
         FeedType::Recommendations => "Рекомендации",
         FeedType::Search => "Поиск пинов",
     }
@@ -19,7 +20,7 @@ pub fn feed_mode_label(feed_type: FeedType) -> &'static str {
 pub fn toggle_feed_type(feed_type: FeedType) -> FeedType {
     match feed_type {
         FeedType::BoardPins => FeedType::Recommendations,
-        FeedType::Recommendations | FeedType::Search => FeedType::BoardPins,
+        FeedType::SectionPins | FeedType::Recommendations | FeedType::Search => FeedType::BoardPins,
     }
 }
 
@@ -42,7 +43,11 @@ pub fn render_feed_column(
     app_entity: &Entity<PinterestApp>,
     cx: &App,
 ) -> impl IntoElement {
-    let selected_board_name = app.selected_board().map(|b| b.name);
+    let selected_board_name = app
+        .selected_target
+        .as_ref()
+        .map(BoardSelectionTarget::display_name)
+        .or_else(|| app.selected_board().map(|b| b.name));
     let header_title = feed_header_title(
         app.feed_type,
         app.active_search_query.as_deref(),
@@ -50,11 +55,11 @@ pub fn render_feed_column(
     );
 
     let is_search_mode = app.feed_type == FeedType::Search;
-    let mode_label = if is_search_mode {
-        "К доске"
-    } else {
-        feed_mode_label(app.feed_type)
+    let mode_label = match app.feed_type {
+        FeedType::Search | FeedType::SectionPins => "К доске",
+        other => feed_mode_label(other),
     };
+    let can_add_pin = app.is_selected_board_owned();
     let can_clear_search =
         is_search_mode || !app.search_input.read(cx).value().trim().is_empty();
 
@@ -145,15 +150,7 @@ pub fn render_feed_column(
                                 .label(mode_label)
                                 .on_click(move |_, _, cx| {
                                     _ = weak_mode.update(cx, |this, cx| {
-                                        this.feed_type = match this.feed_type {
-                                            FeedType::Search => this.board_feed_type,
-                                            other => {
-                                                let next = toggle_feed_type(other);
-                                                this.board_feed_type = next;
-                                                next
-                                            }
-                                        };
-                                        this.start_new_feed(false, cx);
+                                        this.toggle_or_return_feed_mode(cx);
                                     });
                                 }),
                         )
@@ -168,23 +165,25 @@ pub fn render_feed_column(
                                     });
                                 }),
                         )
-                        .child(
-                            Button::new("btn-add-pin")
-                                .danger()
-                                .xsmall()
-                                .icon(IconName::Plus)
-                                .label("Пин")
-                                .on_click(move |_, _, cx| {
-                                    _ = weak_add.update(cx, |this, cx| {
-                                        this.show_add_modal = !this.show_add_modal;
-                                        cx.notify();
-                                    });
-                                }),
-                        ),
+                        .when(can_add_pin, |row| {
+                            row.child(
+                                Button::new("btn-add-pin")
+                                    .danger()
+                                    .xsmall()
+                                    .icon(IconName::Plus)
+                                    .label("Пин")
+                                    .on_click(move |_, _, cx| {
+                                        _ = weak_add.update(cx, |this, cx| {
+                                            this.show_add_modal = !this.show_add_modal;
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                        }),
                 ),
         )
         // --- Модалка добавления пина (если открыта) ---
-        .when(app.show_add_modal, |col| {
+        .when(app.show_add_modal && can_add_pin, |col| {
             col.child(render_add_pin_modal(app, app_entity, cx))
         })
         // --- Бесконечная лента пинов ---

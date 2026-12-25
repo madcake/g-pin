@@ -207,7 +207,7 @@ impl PinterestApp {
         let board = match validate_delete_pin_target(
             self.client.is_some(),
             is_board_pin,
-            self.selected_board(),
+            self.selected_own_board(),
             &pin_id,
         ) {
             Ok(board) => board,
@@ -230,6 +230,7 @@ impl PinterestApp {
 
         let board_id = board.id;
         let board_name = board.name;
+        let section_id = self.selected_section().map(|s| s.id);
         let rt = self.rt.clone();
         let cache = self.cache.clone();
 
@@ -251,7 +252,10 @@ impl PinterestApp {
                 Err(e) => Err(anyhow::anyhow!("Сбой задачи: {}", e)),
             };
             if outcome.is_ok() {
-                cache.clear_feed(&board_id, "pins");
+                cache.clear_feed(&board_id, FeedType::BoardPins.as_str());
+                if let Some(sec_id) = &section_id {
+                    cache.clear_feed(&format!("section_{sec_id}"), FeedType::SectionPins.as_str());
+                }
             }
             let feedback = format_delete_pin_result(&pin_id, &board_name, &outcome);
 
@@ -264,7 +268,7 @@ impl PinterestApp {
                         s.close_tab(pos, cx);
                     }
                     if s.selected_board_id.as_deref() == Some(board_id.as_str())
-                        && s.feed_type == FeedType::BoardPins
+                        && matches!(s.feed_type, FeedType::BoardPins | FeedType::SectionPins)
                     {
                         s.start_new_feed(true, cx);
                     }
@@ -281,8 +285,8 @@ impl PinterestApp {
         if self.add_form.is_submitting {
             return;
         }
-        let (Some(client), Some(board)) = (self.client.clone(), self.selected_board()) else {
-            self.status_text = "Сначала войдите и выберите доску.".into();
+        let (Some(client), Some(board)) = (self.client.clone(), self.selected_own_board()) else {
+            self.status_text = "Сначала войдите и выберите свою доску.".into();
             cx.notify();
             return;
         };
