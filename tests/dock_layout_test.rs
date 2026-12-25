@@ -8,9 +8,13 @@ use grab_pinterest::state::tabs::{compute_clamped_pan, compute_clamped_pan_in_vi
 use grab_pinterest::models::BoardsSidebarTab;
 use grab_pinterest::ui::dock_panels::{
     CENTER_MIN_HEIGHT, CENTER_MIN_WIDTH, DEFAULT_BOTTOM_DOCK_HEIGHT, DEFAULT_FEED_PANEL_WIDTH,
-    DEFAULT_LEFT_DOCK_WIDTH, DEFAULT_RIGHT_DOCK_WIDTH, WORKSPACE_DOCK_SPECS, WORKSPACE_DOCK_VERSION,
-    boards_panel_title, boards_panel_title_for_tab, default_workspace_dock_state,
-    editor_base_image_width, editor_panel_title, extract_restored_panel_widths,
+    DEFAULT_LEFT_DOCK_WIDTH, DEFAULT_RIGHT_DOCK_WIDTH, EDITOR_PANEL_MIN_WIDTH,
+    FEED_PANEL_MIN_WIDTH, LEFT_DOCK_MIN_WIDTH, PIN_DETAILS_PANEL_MIN_WIDTH,
+    RIGHT_DOCK_MIN_WIDTH, WORKSPACE_DOCK_SPECS, WORKSPACE_DOCK_VERSION,
+    WORKSPACE_WINDOW_MIN_HEIGHT, WORKSPACE_WINDOW_MIN_WIDTH, boards_panel_title,
+    boards_panel_title_for_tab, clamp_split_sizes_to_mins, clamp_workspace_dock_state,
+    default_workspace_dock_state, editor_base_image_width, editor_panel_title,
+    extract_restored_panel_widths, min_width_for_panel, min_width_for_panel_state,
     pin_details_panel_title, recommendations_panel_title, should_update_feed_panel_width,
     validate_workspace_dock_state,
 };
@@ -47,13 +51,33 @@ fn workspace_dock_specs_match_five_panel_architecture() {
 
     // Суммарные размеры по умолчанию оставляют не меньше минимального места для центра
     const {
-        assert!(DEFAULT_LEFT_DOCK_WIDTH >= 200.0);
-        assert!(DEFAULT_FEED_PANEL_WIDTH >= 300.0);
+        assert!(LEFT_DOCK_MIN_WIDTH >= 200.0);
+        assert!(FEED_PANEL_MIN_WIDTH >= 240.0);
+        assert!(EDITOR_PANEL_MIN_WIDTH >= 260.0);
+        assert!(PIN_DETAILS_PANEL_MIN_WIDTH >= 260.0);
+        assert!(RIGHT_DOCK_MIN_WIDTH >= 240.0);
+        assert!(DEFAULT_LEFT_DOCK_WIDTH >= LEFT_DOCK_MIN_WIDTH);
+        assert!(DEFAULT_FEED_PANEL_WIDTH >= FEED_PANEL_MIN_WIDTH);
         assert!(DEFAULT_BOTTOM_DOCK_HEIGHT >= 180.0);
-        assert!(DEFAULT_RIGHT_DOCK_WIDTH >= 280.0);
-        assert!(CENTER_MIN_WIDTH >= 400.0);
+        assert!(DEFAULT_RIGHT_DOCK_WIDTH >= RIGHT_DOCK_MIN_WIDTH);
+        assert!(CENTER_MIN_WIDTH >= FEED_PANEL_MIN_WIDTH + EDITOR_PANEL_MIN_WIDTH);
         assert!(CENTER_MIN_HEIGHT >= 180.0);
+        assert!(WORKSPACE_WINDOW_MIN_WIDTH >= CENTER_MIN_WIDTH + LEFT_DOCK_MIN_WIDTH);
+        assert!(WORKSPACE_WINDOW_MIN_HEIGHT >= CENTER_MIN_HEIGHT + DEFAULT_BOTTOM_DOCK_HEIGHT);
     }
+
+    assert_eq!(min_width_for_panel("BoardsPanel"), Some(LEFT_DOCK_MIN_WIDTH));
+    assert_eq!(min_width_for_panel("FeedPanel"), Some(FEED_PANEL_MIN_WIDTH));
+    assert_eq!(min_width_for_panel("EditorPanel"), Some(EDITOR_PANEL_MIN_WIDTH));
+    assert_eq!(
+        min_width_for_panel("PinDetailsPanel"),
+        Some(PIN_DETAILS_PANEL_MIN_WIDTH)
+    );
+    assert_eq!(
+        min_width_for_panel("RecommendationsPanel"),
+        Some(RIGHT_DOCK_MIN_WIDTH)
+    );
+    assert_eq!(min_width_for_panel("UnknownPanel"), None);
 }
 
 #[test]
@@ -435,4 +459,81 @@ fn dock_area_state_pane_tree_conversion_roundtrips_workspace_panels() {
 
     assert_eq!(rebuilt, state);
     assert!(validate_workspace_dock_state(&rebuilt));
+}
+
+#[test]
+fn dock_min_widths_clamp_restored_docks_and_center_splits_accurately() {
+    // Вычисление минимальной ширины по дереву панелей
+    let default_state = default_workspace_dock_state();
+    assert_eq!(min_width_for_panel_state(&default_state.center), CENTER_MIN_WIDTH);
+    assert_eq!(
+        min_width_for_panel_state(default_state.left_dock.as_ref().unwrap().panel()),
+        LEFT_DOCK_MIN_WIDTH
+    );
+    assert_eq!(
+        min_width_for_panel_state(default_state.right_dock.as_ref().unwrap().panel()),
+        RIGHT_DOCK_MIN_WIDTH
+    );
+
+    // Слишком узкий слот расширяется за счёт свободного соседа с сохранением общей ширины
+    let clamped_left_too_small =
+        clamp_split_sizes_to_mins(&[120.0, 780.0], &[FEED_PANEL_MIN_WIDTH, EDITOR_PANEL_MIN_WIDTH]);
+    assert_eq!(
+        clamped_left_too_small,
+        vec![FEED_PANEL_MIN_WIDTH, 900.0 - FEED_PANEL_MIN_WIDTH]
+    );
+
+    let clamped_right_too_small =
+        clamp_split_sizes_to_mins(&[760.0, 140.0], &[FEED_PANEL_MIN_WIDTH, EDITOR_PANEL_MIN_WIDTH]);
+    assert_eq!(
+        clamped_right_too_small,
+        vec![900.0 - EDITOR_PANEL_MIN_WIDTH, EDITOR_PANEL_MIN_WIDTH]
+    );
+
+    // Когда 0.0 означает гибкий второй слот, зажимается только первый
+    let clamped_unconstrained =
+        clamp_split_sizes_to_mins(&[150.0, 0.0], &[FEED_PANEL_MIN_WIDTH, EDITOR_PANEL_MIN_WIDTH]);
+    assert_eq!(clamped_unconstrained, vec![FEED_PANEL_MIN_WIDTH, 0.0]);
+
+    // Слишком узкое окно пропорционально делит доступную ширину, не выходя за границы
+    let narrow_total = clamp_split_sizes_to_mins(
+        &[100.0, 170.0],
+        &[FEED_PANEL_MIN_WIDTH, EDITOR_PANEL_MIN_WIDTH],
+    );
+    assert!((narrow_total.iter().sum::<f32>() - 270.0).abs() < 0.01);
+    assert!(narrow_total[0] > 0.0 && narrow_total[1] > 0.0);
+
+    // Восстановленное состояние с заниженными размерами всех панелей выправляется к минимумам
+    let mut cramped = default_state.clone();
+    cramped.center.info = PanelInfo::stack(vec![px(140.0), px(760.0)], gpui_kit::Axis::Horizontal);
+    cramped.left_dock = Some(DockState::new(
+        default_state.left_dock.as_ref().unwrap().panel().clone(),
+        DockPlacement::Left,
+        px(110.0),
+        true,
+    ));
+    cramped.right_dock = Some(DockState::new(
+        default_state.right_dock.as_ref().unwrap().panel().clone(),
+        DockPlacement::Right,
+        px(130.0),
+        true,
+    ));
+
+    clamp_workspace_dock_state(&mut cramped);
+    assert_eq!(cramped.left_dock.as_ref().unwrap().size(), px(LEFT_DOCK_MIN_WIDTH));
+    assert_eq!(
+        cramped.right_dock.as_ref().unwrap().size(),
+        px(RIGHT_DOCK_MIN_WIDTH)
+    );
+    assert_eq!(
+        cramped.center.info.sizes().cloned().unwrap(),
+        vec![
+            px(FEED_PANEL_MIN_WIDTH),
+            px(900.0 - FEED_PANEL_MIN_WIDTH)
+        ]
+    );
+    assert_eq!(
+        extract_restored_panel_widths(&cramped),
+        (Some(FEED_PANEL_MIN_WIDTH), Some(RIGHT_DOCK_MIN_WIDTH))
+    );
 }

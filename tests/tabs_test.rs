@@ -5,7 +5,7 @@ use grab_pinterest::models::PinData;
 use grab_pinterest::state::tabs::{
     OpenTabAction, TabMetaState, TabOpenMode, apply_open_pin_preview_or_new,
     close_tabs_to_right_vec, reorder_tabs_vec, resolve_tab_open_action, retain_only_tab_idx,
-    tab_open_mode_for_click_count,
+    tab_open_mode_for_click, tab_open_mode_for_click_count, tab_open_mode_for_mouse_down,
 };
 use grab_pinterest::ui::tab_bar::{
     TAB_LABEL_MAX_CHARS, TAB_MAX_WIDTH, format_pin_tab_title, tab_click_should_duplicate_count,
@@ -32,6 +32,45 @@ fn tab_open_mode_distinguishes_single_click_preview_and_double_click_new_tab() {
     assert_eq!(tab_open_mode_for_click_count(1), TabOpenMode::Preview);
     assert_eq!(tab_open_mode_for_click_count(2), TabOpenMode::NewPinnedTab);
     assert_eq!(tab_open_mode_for_click_count(3), TabOpenMode::NewPinnedTab);
+    assert_eq!(tab_open_mode_for_click(1, true), TabOpenMode::NewPinnedTab);
+    assert_eq!(tab_open_mode_for_click(0, true), TabOpenMode::NewPinnedTab);
+    assert_eq!(tab_open_mode_for_click(1, false), TabOpenMode::Preview);
+
+    let cmd_click_event = gpui_kit::MouseDownEvent {
+        button: gpui_kit::MouseButton::Left,
+        click_count: 1,
+        modifiers: gpui_kit::Modifiers::command(),
+        ..Default::default()
+    };
+    assert_eq!(
+        tab_open_mode_for_mouse_down(&cmd_click_event),
+        TabOpenMode::NewPinnedTab
+    );
+
+    let ctrl_click_event = gpui_kit::MouseDownEvent {
+        button: gpui_kit::MouseButton::Left,
+        click_count: 1,
+        modifiers: gpui_kit::Modifiers::control(),
+        ..Default::default()
+    };
+    assert_eq!(
+        tab_open_mode_for_mouse_down(&ctrl_click_event),
+        if cfg!(target_os = "macos") {
+            TabOpenMode::Preview
+        } else {
+            TabOpenMode::NewPinnedTab
+        }
+    );
+
+    let plain_click_event = gpui_kit::MouseDownEvent {
+        button: gpui_kit::MouseButton::Left,
+        click_count: 1,
+        ..Default::default()
+    };
+    assert_eq!(
+        tab_open_mode_for_mouse_down(&plain_click_event),
+        TabOpenMode::Preview
+    );
 
     // 1. Нет открытых вкладок -> одиночный клик создаёт preview-таб
     assert_eq!(
@@ -135,12 +174,12 @@ fn opening_pins_with_single_and_double_clicks_and_tab_double_click_behave_accura
     assert_eq!(tabs.len(), 2);
     assert_eq!(active, Some(1));
 
-    // 5. Двойной щелчок по P1 -> добавляет ещё одну закреплённую вкладку в конец
+    // 5. Cmd+левый клик (platform_modifier = true) по P1 -> добавляет ещё одну закреплённую вкладку в конец
     active = apply_open_pin_preview_or_new(
         &mut tabs,
         active,
         &p1.id,
-        tab_open_mode_for_click_count(2),
+        tab_open_mode_for_click(1, true),
         |is_preview| {
             assert!(!is_preview);
             p1.clone()

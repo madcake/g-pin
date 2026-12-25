@@ -66,13 +66,15 @@ fn parse_pin_list_and_related_pins_data_support_all_shapes() {
     let list = parse_pin_list(
         &json!([
             { "id": "bad_no_img" },
-            { "id": "ok1", "images": { "474x": { "url": "https://a/1.jpg" } } },
-            { "id": "ok2", "images": { "236x": { "url": "https://a/2.jpg" } } }
+            { "id": "ok1", "title": "First", "images": { "474x": { "url": "https://a/1.jpg" } } },
+            { "id": "ok2", "images": { "236x": { "url": "https://a/2.jpg" } } },
+            { "id": "ok1", "title": "Duplicate", "images": { "474x": { "url": "https://a/1_dup.jpg" } } }
         ]),
         "B",
     );
     assert_eq!(list.len(), 2);
     assert_eq!(list[0].id, "ok1");
+    assert_eq!(list[0].title, "First");
     assert_eq!(list[1].id, "ok2");
 
     // Формат { "results": [...] }

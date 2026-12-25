@@ -61,9 +61,16 @@ pub fn parse_pin_list(arr_val: &Value, default_board: &str) -> Vec<PinData> {
         return Vec::new();
     };
 
-    arr.iter()
-        .filter_map(|item| parse_pin_object(item, default_board))
-        .collect()
+    let mut seen = HashSet::with_capacity(arr.len());
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        if let Some(pin) = parse_pin_object(item, default_board) {
+            if seen.insert(pin.id.clone()) {
+                out.push(pin);
+            }
+        }
+    }
+    out
 }
 
 pub fn parse_related_pins_data(data_val: &Value, default_board: &str) -> Vec<PinData> {

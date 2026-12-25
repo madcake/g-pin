@@ -1,5 +1,6 @@
 use crate::models::BoardsSidebarTab;
 use crate::state::PinterestApp;
+use crate::ui::dock_panels::LEFT_DOCK_MIN_WIDTH;
 use gpui_kit::component::button::*;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::list::List;
@@ -43,6 +44,7 @@ pub fn render_sidebar(
     div()
         .v_flex()
         .size_full()
+        .min_w(px(LEFT_DOCK_MIN_WIDTH))
         .min_h_0()
         .bg(cx.theme().secondary)
         // --- Блок профиля или формы входа ---

@@ -13,7 +13,8 @@ use crate::ui::add_pin_modal::AddPinForm;
 use crate::ui::boards_list::BoardsListDelegate;
 use crate::ui::dock_panels::{
     DEFAULT_FEED_PANEL_WIDTH, DEFAULT_RIGHT_DOCK_WIDTH, build_workspace_dock_with_state,
-    extract_restored_panel_widths, validate_workspace_dock_state,
+    clamp_workspace_dock_state, enforce_workspace_dock_min_sizes, extract_restored_panel_widths,
+    validate_workspace_dock_state,
 };
 use crate::ui::feed_delegate::FeedItemEntry;
 use gpui_kit::component::dock::{DockArea, DockEvent, DockSkin};
@@ -99,6 +100,8 @@ pub struct PinterestApp {
     pub dock_area: Entity<DockArea>,
     pub _dock_skin: Rc<DockSkin>,
     _dock_subscription: Subscription,
+    _dock_min_size_observer: Subscription,
+    last_saved_dock_state: Option<gpui_kit::component::dock::DockAreaState>,
 
     // Левая панель: Лента пинов и поиск
     pub status_text: String,
@@ -113,6 +116,7 @@ pub struct PinterestApp {
     pub feed_generation: u64,
     pub current_bookmark: Option<String>,
     pub cache_offset: usize,
+    pub feed_cache_exhausted: bool,
     pub has_more: bool,
     pub feed_scroll_handle: VirtualListScrollHandle,
     pub col2_width: f32,
@@ -210,7 +214,10 @@ impl PinterestApp {
         let saved = cache.load_session();
         let has_saved = saved.is_some();
         let persisted = cache.load_app_state();
-        let saved_dock = cache.load_dock_state();
+        let saved_dock = cache.load_dock_state().map(|mut state| {
+            clamp_workspace_dock_state(&mut state);
+            state
+        });
         let (restored_feed_w, restored_recs_w) = saved_dock
             .as_ref()
             .filter(|state| validate_workspace_dock_state(state))
@@ -225,10 +232,16 @@ impl PinterestApp {
             window,
             cx,
         );
-        let dock_subscription = cx.subscribe(&dock_area, |this, dock_area, event, cx| {
-            if matches!(event, DockEvent::LayoutChanged) {
-                this.save_dock_state(&dock_area, cx);
-            }
+        let dock_subscription =
+            cx.subscribe_in(&dock_area, window, |this, dock_area, event, window, cx| {
+                if matches!(event, DockEvent::LayoutChanged)
+                    && !enforce_workspace_dock_min_sizes(dock_area, window, cx)
+                {
+                    this.save_dock_state(dock_area, cx);
+                }
+            });
+        let dock_min_size_observer = cx.observe_in(&dock_area, window, |_this, dock_area, window, cx| {
+            let _ = enforce_workspace_dock_min_sizes(&dock_area, window, cx);
         });
 
         let mut app = Self {
@@ -239,6 +252,8 @@ impl PinterestApp {
             dock_area,
             _dock_skin: dock_skin,
             _dock_subscription: dock_subscription,
+            _dock_min_size_observer: dock_min_size_observer,
+            last_saved_dock_state: saved_dock,
             username_input: username_input.clone(),
             cookie_input: cookie_input.clone(),
             is_editing_auth: !has_saved,
@@ -265,6 +280,7 @@ impl PinterestApp {
             feed_generation: 0,
             current_bookmark: None,
             cache_offset: 0,
+            feed_cache_exhausted: false,
             has_more: false,
             feed_scroll_handle: VirtualListScrollHandle::new(),
             col2_width,
@@ -311,10 +327,16 @@ impl PinterestApp {
         let _ = self.cache.save_app_state(&snapshot);
     }
 
-    pub fn save_dock_state(&self, dock_area: &Entity<DockArea>, cx: &App) {
-        let state = dock_area.read(cx).dump(cx);
+    pub fn save_dock_state(&mut self, dock_area: &Entity<DockArea>, cx: &App) {
+        let mut state = dock_area.read(cx).dump(cx);
         if validate_workspace_dock_state(&state) {
-            let _ = self.cache.save_dock_state(&state);
+            clamp_workspace_dock_state(&mut state);
+            if self.last_saved_dock_state.as_ref() == Some(&state) {
+                return;
+            }
+            if self.cache.save_dock_state(&state).is_ok() {
+                self.last_saved_dock_state = Some(state);
+            }
         }
     }
 

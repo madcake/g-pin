@@ -1,6 +1,6 @@
 use crate::models::{FeedType, PinData};
 use crate::state::PinterestApp;
-use crate::state::tabs::tab_open_mode_for_click_count;
+use crate::state::tabs::tab_open_mode_for_mouse_down;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
@@ -177,8 +177,7 @@ pub fn render_feed_virtual_list(
                                                         state.feed_type,
                                                         FeedType::BoardPins | FeedType::SectionPins
                                                     );
-                                                let mode =
-                                                    tab_open_mode_for_click_count(event.click_count);
+                                                let mode = tab_open_mode_for_mouse_down(event);
                                                 state.open_pin_with_mode(
                                                     pin.clone(),
                                                     click_path.clone(),

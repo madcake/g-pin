@@ -1,6 +1,7 @@
 use crate::models::{BoardSelectionTarget, FeedType};
 use crate::state::PinterestApp;
 use crate::ui::add_pin_modal::render_add_pin_modal;
+use crate::ui::dock_panels::FEED_PANEL_MIN_WIDTH;
 use crate::ui::feed_delegate::render_feed_virtual_list;
 use gpui_kit::component::button::*;
 use gpui_kit::component::input::Input;
@@ -72,6 +73,7 @@ pub fn render_feed_column(
     div()
         .v_flex()
         .size_full()
+        .min_w(px(FEED_PANEL_MIN_WIDTH))
         .min_h_0()
         .bg(cx.theme().background)
         // --- Компактная шапка 2-й колонки ---

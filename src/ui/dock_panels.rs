@@ -21,15 +21,28 @@ pub const DEFAULT_LEFT_DOCK_WIDTH: f32 = 240.0;
 pub const DEFAULT_FEED_PANEL_WIDTH: f32 = 380.0;
 pub const DEFAULT_BOTTOM_DOCK_HEIGHT: f32 = 230.0;
 pub const DEFAULT_RIGHT_DOCK_WIDTH: f32 = 340.0;
-pub const CENTER_MIN_WIDTH: f32 = 420.0;
+
+pub const LEFT_DOCK_MIN_WIDTH: f32 = 220.0;
+pub const FEED_PANEL_MIN_WIDTH: f32 = 260.0;
+pub const EDITOR_PANEL_MIN_WIDTH: f32 = 280.0;
+pub const PIN_DETAILS_PANEL_MIN_WIDTH: f32 = 280.0;
+pub const RIGHT_DOCK_MIN_WIDTH: f32 = 260.0;
+
+pub const CENTER_MIN_WIDTH: f32 = FEED_PANEL_MIN_WIDTH + EDITOR_PANEL_MIN_WIDTH;
 pub const CENTER_MIN_HEIGHT: f32 = 200.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub const WORKSPACE_WINDOW_MIN_WIDTH: f32 = 960.0;
+pub const WORKSPACE_WINDOW_MIN_HEIGHT: f32 = 600.0;
+
+const DOCK_LAYOUT_HARD_MIN_SIZE: f32 = 100.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DockPanelSpec {
     pub panel_name: &'static str,
     pub placement: DockPlacement,
     pub collapsible: bool,
     pub closable: bool,
+    pub min_width: f32,
 }
 
 pub const WORKSPACE_DOCK_SPECS: [DockPanelSpec; 5] = [
@@ -38,32 +51,185 @@ pub const WORKSPACE_DOCK_SPECS: [DockPanelSpec; 5] = [
         placement: DockPlacement::Left,
         collapsible: true,
         closable: false,
+        min_width: LEFT_DOCK_MIN_WIDTH,
     },
     DockPanelSpec {
         panel_name: "FeedPanel",
         placement: DockPlacement::Center,
         collapsible: false,
         closable: false,
+        min_width: FEED_PANEL_MIN_WIDTH,
     },
     DockPanelSpec {
         panel_name: "EditorPanel",
         placement: DockPlacement::Center,
         collapsible: false,
         closable: false,
+        min_width: EDITOR_PANEL_MIN_WIDTH,
     },
     DockPanelSpec {
         panel_name: "PinDetailsPanel",
         placement: DockPlacement::Bottom,
         collapsible: true,
         closable: false,
+        min_width: PIN_DETAILS_PANEL_MIN_WIDTH,
     },
     DockPanelSpec {
         panel_name: "RecommendationsPanel",
         placement: DockPlacement::Right,
         collapsible: true,
         closable: false,
+        min_width: RIGHT_DOCK_MIN_WIDTH,
     },
 ];
+
+pub fn min_width_for_panel(panel_name: &str) -> Option<f32> {
+    WORKSPACE_DOCK_SPECS
+        .iter()
+        .find(|spec| spec.panel_name == panel_name)
+        .map(|spec| spec.min_width)
+}
+
+pub fn min_width_for_panel_state(node: &PanelState) -> f32 {
+    match &node.info {
+        PanelInfo::Panel(_) => min_width_for_panel(&node.panel_name).unwrap_or(0.0),
+        PanelInfo::Tabs { .. } => node
+            .children
+            .iter()
+            .map(min_width_for_panel_state)
+            .fold(0.0_f32, f32::max),
+        PanelInfo::Stack { axis, .. } => {
+            if *axis == 0 {
+                node.children.iter().map(min_width_for_panel_state).sum()
+            } else {
+                node.children
+                    .iter()
+                    .map(min_width_for_panel_state)
+                    .fold(0.0_f32, f32::max)
+            }
+        }
+    }
+}
+
+pub fn clamp_split_sizes_to_mins(sizes: &[f32], min_widths: &[f32]) -> Vec<f32> {
+    if sizes.len() != min_widths.len() || sizes.is_empty() {
+        return sizes.to_vec();
+    }
+
+    let mut out = sizes.to_vec();
+    let has_unconstrained = out.iter().any(|s| !s.is_finite() || *s <= 0.0);
+    if has_unconstrained {
+        for (slot, min_w) in out.iter_mut().zip(min_widths.iter()) {
+            if slot.is_finite() && *slot > 0.0 && *min_w > 0.0 {
+                *slot = slot.max(*min_w);
+            }
+        }
+        return out;
+    }
+
+    let total: f32 = out.iter().sum();
+    let total_min: f32 = min_widths.iter().copied().filter(|m| *m > 0.0).sum();
+    if total <= 0.0 || total_min <= 0.0 {
+        return out;
+    }
+
+    if total < total_min {
+        return min_widths
+            .iter()
+            .map(|min_w| {
+                let weight = if *min_w > 0.0 { *min_w } else { DOCK_LAYOUT_HARD_MIN_SIZE };
+                (total * (weight / total_min)).max(1.0)
+            })
+            .collect();
+    }
+
+    let mut deficit = 0.0_f32;
+    for (slot, min_w) in out.iter_mut().zip(min_widths.iter()) {
+        if *slot < *min_w {
+            deficit += *min_w - *slot;
+            *slot = *min_w;
+        }
+    }
+
+    if deficit > 0.0 {
+        let total_surplus: f32 = out
+            .iter()
+            .zip(min_widths.iter())
+            .map(|(slot, min_w)| (*slot - *min_w).max(0.0))
+            .sum();
+        if total_surplus > 0.0 {
+            let take_ratio = (deficit / total_surplus).min(1.0);
+            for (slot, min_w) in out.iter_mut().zip(min_widths.iter()) {
+                let surplus = (*slot - *min_w).max(0.0);
+                *slot -= surplus * take_ratio;
+            }
+        }
+    }
+
+    out
+}
+
+fn clamp_panel_state_split_widths(node: &mut PanelState) {
+    for child in &mut node.children {
+        clamp_panel_state_split_widths(child);
+    }
+
+    let child_mins: Vec<f32> = node
+        .children
+        .iter()
+        .map(min_width_for_panel_state)
+        .map(|m| m.max(DOCK_LAYOUT_HARD_MIN_SIZE))
+        .collect();
+
+    if let PanelInfo::Stack { sizes, axis } = &mut node.info {
+        if *axis == 0 && sizes.len() == child_mins.len() {
+            let current: Vec<f32> = sizes.iter().map(|s| f32::from(*s)).collect();
+            let clamped = clamp_split_sizes_to_mins(&current, &child_mins);
+            *sizes = clamped.into_iter().map(px).collect();
+        }
+    }
+}
+
+pub fn clamp_workspace_dock_state(state: &mut DockAreaState) {
+    clamp_panel_state_split_widths(&mut state.center);
+
+    if let Some(left) = state.left_dock.take() {
+        let mut panel = left.panel().clone();
+        clamp_panel_state_split_widths(&mut panel);
+        let min_w = min_width_for_panel_state(&panel).max(LEFT_DOCK_MIN_WIDTH);
+        let clamped_size = px(f32::from(left.size()).max(min_w));
+        state.left_dock = Some(DockState::new(
+            panel,
+            left.placement(),
+            clamped_size,
+            left.open(),
+        ));
+    }
+
+    if let Some(right) = state.right_dock.take() {
+        let mut panel = right.panel().clone();
+        clamp_panel_state_split_widths(&mut panel);
+        let min_w = min_width_for_panel_state(&panel).max(RIGHT_DOCK_MIN_WIDTH);
+        let clamped_size = px(f32::from(right.size()).max(min_w));
+        state.right_dock = Some(DockState::new(
+            panel,
+            right.placement(),
+            clamped_size,
+            right.open(),
+        ));
+    }
+
+    if let Some(bottom) = state.bottom_dock.take() {
+        let mut panel = bottom.panel().clone();
+        clamp_panel_state_split_widths(&mut panel);
+        state.bottom_dock = Some(DockState::new(
+            panel,
+            bottom.placement(),
+            bottom.size(),
+            bottom.open(),
+        ));
+    }
+}
 
 pub fn boards_panel_title(boards_count: usize) -> String {
     if boards_count > 0 {
@@ -445,13 +611,15 @@ pub fn build_workspace_dock_with_state(
 
     let restored = if let Some(state) = saved_state {
         if validate_workspace_dock_state(state) {
+            let mut clamped_state = state.clone();
+            clamp_workspace_dock_state(&mut clamped_state);
             dock_area
                 .update(cx, |area, cx| {
                     area.set_center_min_size(
                         size(px(CENTER_MIN_WIDTH), px(CENTER_MIN_HEIGHT)),
                         cx,
                     );
-                    area.load(state.clone(), window, cx)
+                    area.load(clamped_state, window, cx)
                 })
                 .is_ok()
         } else {
@@ -605,6 +773,7 @@ impl Render for FeedPanel {
         div()
             .id("feed-dock-panel")
             .size_full()
+            .min_w(px(FEED_PANEL_MIN_WIDTH))
             .on_prepaint(move |bounds, _, cx| {
                 let measured_w = f32::from(bounds.size.width);
                 _ = weak_app.update(cx, |app, cx| {
@@ -684,6 +853,7 @@ impl Render for EditorPanel {
             .id("editor-dock-panel")
             .v_flex()
             .size_full()
+            .min_w(px(EDITOR_PANEL_MIN_WIDTH))
             .min_h_0()
             .bg(cx.theme().background)
             .child(tab_bar)
@@ -777,6 +947,7 @@ impl Render for PinDetailsPanel {
                 .id("pin-details-panel-scroll")
                 .v_flex()
                 .size_full()
+                .min_w(px(PIN_DETAILS_PANEL_MIN_WIDTH))
                 .overflow_y_scroll()
                 .p_3()
                 .bg(cx.theme().background)
@@ -786,6 +957,7 @@ impl Render for PinDetailsPanel {
             div()
                 .v_flex()
                 .size_full()
+                .min_w(px(PIN_DETAILS_PANEL_MIN_WIDTH))
                 .items_center()
                 .justify_center()
                 .px_4()
@@ -894,6 +1066,7 @@ impl Render for RecommendationsPanel {
         div()
             .id("recs-dock-panel")
             .size_full()
+            .min_w(px(RIGHT_DOCK_MIN_WIDTH))
             .on_prepaint(move |bounds, _, cx| {
                 let measured_w = f32::from(bounds.size.width);
                 _ = weak_app.update(cx, |app, cx| {
@@ -904,4 +1077,162 @@ impl Render for RecommendationsPanel {
             })
             .child(body)
     }
+}
+
+fn pane_node_min_width(
+    node: &gpui_kit::component::dock::PaneNode,
+    area: &DockArea,
+    cx: &App,
+) -> f32 {
+    use gpui_kit::component::dock::PaneRef;
+
+    match node.kind() {
+        PaneRef::Tabs { panels, .. } => panels
+            .iter()
+            .filter_map(|id| area.panel(*id))
+            .filter_map(|view| min_width_for_panel(view.panel_name(cx)))
+            .fold(0.0_f32, f32::max),
+        PaneRef::Split { axis, children, .. } => {
+            if axis == Axis::Horizontal {
+                children
+                    .iter()
+                    .map(|child| pane_node_min_width(child, area, cx))
+                    .sum()
+            } else {
+                children
+                    .iter()
+                    .map(|child| pane_node_min_width(child, area, cx))
+                    .fold(0.0_f32, f32::max)
+            }
+        }
+    }
+}
+
+fn collect_clamped_horizontal_splits(
+    node: &gpui_kit::component::dock::PaneNode,
+    area: &DockArea,
+    cx: &App,
+    updates: &mut Vec<(gpui_kit::component::dock::NodeId, Vec<Pixels>)>,
+) {
+    use gpui_kit::component::dock::PaneRef;
+
+    if let PaneRef::Split {
+        axis,
+        children,
+        sizes,
+    } = node.kind()
+    {
+        for child in children {
+            collect_clamped_horizontal_splits(child, area, cx, updates);
+        }
+
+        if axis == Axis::Horizontal && children.len() == sizes.len() && sizes.iter().all(Option::is_some) {
+            let current: Vec<f32> = sizes
+                .iter()
+                .filter_map(|s| s.map(f32::from))
+                .collect();
+            let mins: Vec<f32> = children
+                .iter()
+                .map(|child| pane_node_min_width(child, area, cx).max(DOCK_LAYOUT_HARD_MIN_SIZE))
+                .collect();
+            let clamped = clamp_split_sizes_to_mins(&current, &mins);
+            if current
+                .iter()
+                .zip(clamped.iter())
+                .any(|(cur, next)| (*cur - *next).abs() > 0.5)
+            {
+                updates.push((node.id(), clamped.into_iter().map(px).collect()));
+            }
+        }
+    }
+}
+
+/// Удерживает минимальную ширину всех боковых и центральных панелей при ресайзе или восстановлении.
+pub fn enforce_workspace_dock_min_sizes(
+    dock_area: &Entity<DockArea>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let mut changed = false;
+
+    dock_area.update(cx, |area, cx| {
+        let area_width = f32::from(area.bounds().size.width);
+
+        let left_open_w = if area.is_dock_open(DockPlacement::Left) {
+            area.dock_size(DockPlacement::Left).map(f32::from).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let right_open_w = if area.is_dock_open(DockPlacement::Right) {
+            area.dock_size(DockPlacement::Right).map(f32::from).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+
+        let left_min = area
+            .layout(DockPlacement::Left)
+            .map(|tree| pane_node_min_width(tree.root(), area, cx))
+            .unwrap_or(LEFT_DOCK_MIN_WIDTH)
+            .max(LEFT_DOCK_MIN_WIDTH);
+        let right_min = area
+            .layout(DockPlacement::Right)
+            .map(|tree| pane_node_min_width(tree.root(), area, cx))
+            .unwrap_or(RIGHT_DOCK_MIN_WIDTH)
+            .max(RIGHT_DOCK_MIN_WIDTH);
+
+        let center_min_w = area
+            .layout(DockPlacement::Center)
+            .map(|tree| pane_node_min_width(tree.root(), area, cx))
+            .unwrap_or(CENTER_MIN_WIDTH)
+            .max(CENTER_MIN_WIDTH);
+        if (f32::from(area.center_min_size().width) - center_min_w).abs() > 0.5 {
+            area.set_center_min_size(size(px(center_min_w), px(CENTER_MIN_HEIGHT)), cx);
+        }
+
+        if area.is_dock_open(DockPlacement::Left) {
+            if let Some(cur) = area.dock_size(DockPlacement::Left).map(f32::from) {
+                let max_left = if area_width > 0.0 {
+                    (area_width - center_min_w - right_open_w).max(DOCK_LAYOUT_HARD_MIN_SIZE)
+                } else {
+                    f32::MAX
+                };
+                let target = left_min.min(max_left);
+                if cur + 0.5 < target {
+                    area.set_dock_size(DockPlacement::Left, px(target), window, cx);
+                    changed = true;
+                }
+            }
+        }
+
+        if area.is_dock_open(DockPlacement::Right) {
+            let current_left_open_w = if area.is_dock_open(DockPlacement::Left) {
+                area.dock_size(DockPlacement::Left).map(f32::from).unwrap_or(left_open_w)
+            } else {
+                0.0
+            };
+            if let Some(cur) = area.dock_size(DockPlacement::Right).map(f32::from) {
+                let max_right = if area_width > 0.0 {
+                    (area_width - center_min_w - current_left_open_w).max(DOCK_LAYOUT_HARD_MIN_SIZE)
+                } else {
+                    f32::MAX
+                };
+                let target = right_min.min(max_right);
+                if cur + 0.5 < target {
+                    area.set_dock_size(DockPlacement::Right, px(target), window, cx);
+                    changed = true;
+                }
+            }
+        }
+
+        let mut split_updates = Vec::new();
+        if let Some(center_tree) = area.layout(DockPlacement::Center) {
+            collect_clamped_horizontal_splits(center_tree.root(), area, cx, &mut split_updates);
+        }
+        for (node_id, sizes) in split_updates {
+            area.set_split_sizes(node_id, sizes, window, cx);
+            changed = true;
+        }
+    });
+
+    changed
 }

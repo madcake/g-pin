@@ -1,9 +1,126 @@
 use super::PinterestApp;
-use crate::cache::CacheBucket;
-use crate::models::{Board, BoardSelectionTarget, BoardsSidebarTab, FeedType};
+use crate::cache::{AppCache, CacheBucket};
+use crate::models::{Board, BoardSelectionTarget, BoardsSidebarTab, FeedType, PinData};
 use crate::ui::boards_list::BoardsListEntry;
 use crate::ui::feed_delegate::FeedItemEntry;
 use gpui_kit::*;
+use std::collections::HashSet;
+use std::future::Future;
+
+const FEED_CACHE_PAGE_SIZE: usize = 25;
+const MAX_SKIP_DUPLICATE_NETWORK_PAGES: usize = 8;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeedBatchCursor {
+    pub cache_offset: usize,
+    pub cache_exhausted: bool,
+    pub bookmark: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedPinBatch {
+    pub pins: Vec<PinData>,
+    pub cursor: FeedBatchCursor,
+    pub has_more: bool,
+}
+
+pub fn filter_unseen_pins(pins: Vec<PinData>, seen_ids: &mut HashSet<String>) -> Vec<PinData> {
+    let mut out = Vec::with_capacity(pins.len());
+    for pin in pins {
+        if seen_ids.insert(pin.id.clone()) {
+            out.push(pin);
+        }
+    }
+    out
+}
+
+pub fn append_unique_feed_items(
+    feed_items: &mut Vec<FeedItemEntry>,
+    incoming: Vec<FeedItemEntry>,
+) -> usize {
+    let mut seen: HashSet<String> = feed_items.iter().map(|e| e.pin.id.clone()).collect();
+    let mut added = 0usize;
+    for entry in incoming {
+        if seen.insert(entry.pin.id.clone()) {
+            feed_items.push(entry);
+            added += 1;
+        }
+    }
+    added
+}
+
+pub async fn resolve_next_feed_pins<F, Fut>(
+    cache: &AppCache,
+    target_key: &str,
+    feed_type: FeedType,
+    cursor: FeedBatchCursor,
+    seen_ids: &mut HashSet<String>,
+    mut fetch_page: F,
+) -> anyhow::Result<ResolvedPinBatch>
+where
+    F: FnMut(Option<String>) -> Fut,
+    Fut: Future<Output = anyhow::Result<(Vec<PinData>, Option<String>)>>,
+{
+    let FeedBatchCursor {
+        cache_offset: offset,
+        cache_exhausted,
+        bookmark,
+    } = cursor;
+
+    if !cache_exhausted && bookmark.is_none() {
+        let cached = cache.load_feed(target_key, feed_type.as_str());
+        if offset < cached.len() {
+            let end = (offset + FEED_CACHE_PAGE_SIZE).min(cached.len());
+            let fresh = filter_unseen_pins(cached[offset..end].to_vec(), seen_ids);
+            let done = end >= cached.len();
+            if !fresh.is_empty() || !done {
+                return Ok(ResolvedPinBatch {
+                    pins: fresh,
+                    cursor: FeedBatchCursor {
+                        cache_offset: end,
+                        cache_exhausted: done,
+                        bookmark: None,
+                    },
+                    has_more: true,
+                });
+            }
+        }
+    }
+
+    let mut current_bm = bookmark;
+    let mut seen_bookmarks = HashSet::new();
+    if let Some(bm) = current_bm.as_ref() {
+        seen_bookmarks.insert(bm.clone());
+    }
+
+    let mut accumulated = Vec::new();
+    let mut has_more = false;
+
+    for _ in 0..MAX_SKIP_DUPLICATE_NETWORK_PAGES {
+        let (pins, next_bm) = fetch_page(current_bm.clone()).await?;
+        cache.append_feed(target_key, feed_type.as_str(), &pins);
+
+        let raw_non_empty = !pins.is_empty();
+        accumulated.extend(filter_unseen_pins(pins, seen_ids));
+
+        current_bm = next_bm.filter(|bm| seen_bookmarks.insert(bm.clone()));
+        has_more = current_bm.is_some() && raw_non_empty;
+
+        if !accumulated.is_empty() || !has_more {
+            break;
+        }
+    }
+
+    Ok(ResolvedPinBatch {
+        pins: accumulated,
+        cursor: FeedBatchCursor {
+            cache_offset: offset,
+            cache_exhausted: true,
+            bookmark: current_bm,
+        },
+        has_more,
+    })
+}
 
 pub fn next_feed_index(current: Option<usize>, step: isize, len: usize) -> Option<usize> {
     if len == 0 {
@@ -368,6 +485,7 @@ impl PinterestApp {
                 self.selected_feed_idx = None;
                 self.current_bookmark = None;
                 self.cache_offset = 0;
+                self.feed_cache_exhausted = false;
                 self.has_more = false;
                 self.status_text = "Поиск сброшен".into();
                 cx.notify();
@@ -460,6 +578,7 @@ impl PinterestApp {
         self.selected_feed_idx = None;
         self.current_bookmark = None;
         self.cache_offset = 0;
+        self.feed_cache_exhausted = false;
         self.has_more = true;
         self.feed_scroll_handle
             .scroll_to_item(0, ScrollStrategy::Top);
@@ -525,59 +644,77 @@ impl PinterestApp {
             | FeedType::Search => CacheBucket::General,
         };
         let cache = self.cache.clone();
-        let offset = self.cache_offset;
-        let bookmark = self.current_bookmark.clone();
+        let cursor = FeedBatchCursor {
+            cache_offset: self.cache_offset,
+            cache_exhausted: self.feed_cache_exhausted,
+            bookmark: self.current_bookmark.clone(),
+        };
+        let mut seen_ids: HashSet<String> =
+            self.feed_items.iter().map(|e| e.pin.id.clone()).collect();
         let rt = self.rt.clone();
 
         cx.spawn(async move |this, cx| {
             let task_res = rt
                 .spawn(async move {
-                    let cached = cache.load_feed(&target_key, feed_type.as_str());
-                    if offset < cached.len() {
-                        let end = (offset + 25).min(cached.len());
-                        let batch = cached[offset..end].to_vec();
-                        let loaded = client
-                            .download_pin_previews_in(image_bucket, batch)
-                            .await
-                            .into_iter()
-                            .map(|(pin, path)| FeedItemEntry::from_pin(pin, path))
-                            .collect();
-                        return Ok((loaded, None, end, true));
-                    }
+                    let resolved = resolve_next_feed_pins(
+                        &cache,
+                        &target_key,
+                        feed_type,
+                        cursor,
+                        &mut seen_ids,
+                        |page_bm| {
+                            let client = client.clone();
+                            let api_target_id = api_target_id.clone();
+                            let target_label = target_label.clone();
+                            let search_query = search_query.clone();
+                            async move {
+                                match feed_type {
+                                    FeedType::BoardPins => {
+                                        client
+                                            .fetch_board_feed(
+                                                &api_target_id,
+                                                &target_label,
+                                                page_bm,
+                                            )
+                                            .await
+                                    }
+                                    FeedType::SectionPins => {
+                                        client
+                                            .fetch_board_section_pins(
+                                                &api_target_id,
+                                                &target_label,
+                                                page_bm,
+                                            )
+                                            .await
+                                    }
+                                    FeedType::Recommendations => {
+                                        let reset_bookmark = page_bm.is_none();
+                                        client
+                                            .board_recommendations(
+                                                &api_target_id,
+                                                50,
+                                                page_bm,
+                                                reset_bookmark,
+                                            )
+                                            .await
+                                    }
+                                    FeedType::Search => {
+                                        let query = search_query.unwrap_or_default();
+                                        client.search_pins(&query, page_bm).await
+                                    }
+                                }
+                            }
+                        },
+                    )
+                    .await?;
 
-                    let (pins, next_bm) = match feed_type {
-                        FeedType::BoardPins => {
-                            client
-                                .fetch_board_feed(&api_target_id, &target_label, bookmark)
-                                .await?
-                        }
-                        FeedType::SectionPins => {
-                            client
-                                .fetch_board_section_pins(&api_target_id, &target_label, bookmark)
-                                .await?
-                        }
-                        FeedType::Recommendations => {
-                            let reset_bookmark = bookmark.is_none();
-                            client
-                                .board_recommendations(&api_target_id, 50, bookmark, reset_bookmark)
-                                .await?
-                        }
-                        FeedType::Search => {
-                            let query = search_query.unwrap_or_default();
-                            client.search_pins(&query, bookmark).await?
-                        }
-                    };
-
-                    cache.append_feed(&target_key, feed_type.as_str(), &pins);
-                    let has_more = next_bm.is_some() && !pins.is_empty();
                     let loaded: Vec<FeedItemEntry> = client
-                        .download_pin_previews_in(image_bucket, pins)
+                        .download_pin_previews_in(image_bucket, resolved.pins)
                         .await
                         .into_iter()
                         .map(|(pin, path)| FeedItemEntry::from_pin(pin, path))
                         .collect();
-                    let new_offset = offset + loaded.len();
-                    Ok::<_, anyhow::Error>((loaded, next_bm, new_offset, has_more))
+                    Ok::<_, anyhow::Error>((loaded, resolved.cursor, resolved.has_more))
                 })
                 .await;
 
@@ -587,10 +724,11 @@ impl PinterestApp {
                 }
                 state.is_loading_feed = false;
                 match task_res {
-                    Ok(Ok((items, next_bm, new_offset, has_more))) => {
-                        state.feed_items.extend(items);
-                        state.current_bookmark = next_bm;
-                        state.cache_offset = new_offset;
+                    Ok(Ok((items, next_cursor, has_more))) => {
+                        append_unique_feed_items(&mut state.feed_items, items);
+                        state.current_bookmark = next_cursor.bookmark;
+                        state.cache_offset = next_cursor.cache_offset;
+                        state.feed_cache_exhausted = next_cursor.cache_exhausted;
                         state.has_more = has_more;
                         state.status_text = format!("Показано: {}", state.feed_items.len());
                     }

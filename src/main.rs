@@ -1,5 +1,6 @@
 use grab_pinterest::app_icon::{APP_ICON_PNG, apply_macos_dock_icon, load_window_icon};
 use grab_pinterest::state::*;
+use grab_pinterest::ui::dock_panels::{WORKSPACE_WINDOW_MIN_HEIGHT, WORKSPACE_WINDOW_MIN_WIDTH};
 use gpui_kit::*;
 
 fn main() {
@@ -34,6 +35,10 @@ fn main() {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(
+                        px(WORKSPACE_WINDOW_MIN_WIDTH),
+                        px(WORKSPACE_WINDOW_MIN_HEIGHT),
+                    )),
                     icon: load_window_icon(),
                     ..Default::default()
                 },

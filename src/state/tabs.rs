@@ -91,12 +91,22 @@ pub struct TabMetaState {
     pub is_preview: bool,
 }
 
-pub fn tab_open_mode_for_click_count(click_count: usize) -> TabOpenMode {
-    if click_count >= 2 {
+pub fn tab_open_mode_for_click(click_count: usize, platform_modifier: bool) -> TabOpenMode {
+    if platform_modifier || click_count >= 2 {
         TabOpenMode::NewPinnedTab
     } else {
         TabOpenMode::Preview
     }
+}
+
+pub fn tab_open_mode_for_click_count(click_count: usize) -> TabOpenMode {
+    tab_open_mode_for_click(click_count, false)
+}
+
+pub fn tab_open_mode_for_mouse_down(event: &gpui_kit::MouseDownEvent) -> TabOpenMode {
+    let new_tab_modifier =
+        event.modifiers.platform || (cfg!(not(target_os = "macos")) && event.modifiers.control);
+    tab_open_mode_for_click(event.click_count, new_tab_modifier)
 }
 
 /// Определяет, куда должен быть открыт пин:

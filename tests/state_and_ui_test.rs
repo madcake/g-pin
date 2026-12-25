@@ -1,10 +1,14 @@
 use gpui_kit::component::select::SelectItem;
 use gpui_kit::component::IndexPath;
+use grab_pinterest::cache::AppCache;
 use grab_pinterest::models::{
     Board, BoardSection, BoardSelectionTarget, FeedType, PinData, PinRecsSource,
 };
 use grab_pinterest::state::auth::{build_board_select_items, validate_login_credentials};
-use grab_pinterest::state::feed::{next_feed_index, normalize_search_query, search_cache_board_key};
+use grab_pinterest::state::feed::{
+    append_unique_feed_items, filter_unseen_pins, next_feed_index, normalize_search_query,
+    resolve_next_feed_pins, search_cache_board_key, FeedBatchCursor,
+};
 use grab_pinterest::state::mutations::{
     format_delete_pin_result, format_repin_result, should_refresh_feed_after_repin,
     validate_delete_pin_target, validate_new_pin_image_url, validate_repin_target,
@@ -16,10 +20,12 @@ use grab_pinterest::state::tabs::{
 use grab_pinterest::state::BoardSelectItem;
 use grab_pinterest::ui::boards_list::BoardsListDelegate;
 use grab_pinterest::ui::feed::{feed_header_title, feed_mode_label, toggle_feed_type};
+use grab_pinterest::ui::feed_delegate::FeedItemEntry;
 use grab_pinterest::ui::recs_grid::recs_source_label;
 use grab_pinterest::ui::zoom_viewer::{
     detail_image_status_label, resolve_detail_image, DetailImageStatus,
 };
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 fn sample_pin(id: &str) -> PinData {
@@ -377,4 +383,242 @@ fn detail_image_keeps_preview_until_original_is_decoded_without_flicker() {
     assert_eq!(failed.image, Some("preview"));
     assert_eq!(failed.status, DetailImageStatus::Preview);
     assert_eq!(detail_image_status_label(failed.status, false), "Превью");
+}
+
+#[test]
+fn feed_dedup_prevents_cached_single_pin_from_rendering_twice() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let root = std::env::temp_dir().join(format!(
+        "grab_pinterest_feed_dedup_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    let cache = AppCache::with_root(&root);
+    let board_id = "board_single";
+    let only_pin = sample_pin("pin_only_1");
+    cache.append_feed(board_id, FeedType::BoardPins.as_str(), std::slice::from_ref(&only_pin));
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        let mut feed_items: Vec<FeedItemEntry> = Vec::new();
+        let mut seen_ids = HashSet::new();
+
+        // 1-й батч читает 1 пин из дискового кэша (не зная, есть ли ещё пины на сервере).
+        let batch1 = resolve_next_feed_pins(
+            &cache,
+            board_id,
+            FeedType::BoardPins,
+            FeedBatchCursor {
+                cache_offset: 0,
+                cache_exhausted: false,
+                bookmark: None,
+            },
+            &mut seen_ids,
+            |_| async move { panic!("network must not run while serving cached batch") },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(batch1.pins.len(), 1);
+        assert_eq!(batch1.pins[0].id, "pin_only_1");
+        assert!(batch1.cursor.cache_exhausted);
+        assert!(batch1.has_more);
+        append_unique_feed_items(
+            &mut feed_items,
+            batch1
+                .pins
+                .into_iter()
+                .map(|p| FeedItemEntry::from_pin(p, None))
+                .collect(),
+        );
+
+        // 2-й батч идёт в сеть с bookmark = None; сервер возвращает тот же 1 пин.
+        let batch2 = resolve_next_feed_pins(
+            &cache,
+            board_id,
+            FeedType::BoardPins,
+            batch1.cursor,
+            &mut seen_ids,
+            |bm| async move {
+                assert_eq!(bm, None);
+                Ok((vec![sample_pin("pin_only_1")], None))
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(batch2.pins.is_empty());
+        assert!(!batch2.has_more);
+        append_unique_feed_items(
+            &mut feed_items,
+            batch2
+                .pins
+                .into_iter()
+                .map(|p| FeedItemEntry::from_pin(p, None))
+                .collect(),
+        );
+
+        // В ленте должен остаться ровно 1 экземпляр пина.
+        assert_eq!(feed_items.len(), 1);
+        assert_eq!(feed_items[0].pin.id, "pin_only_1");
+    });
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn feed_resolution_skips_cached_overlap_across_multiple_network_pages() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let root = std::env::temp_dir().join(format!(
+        "grab_pinterest_feed_multipage_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    let cache = AppCache::with_root(&root);
+    let board_id = "board_multi";
+
+    let cached_pins: Vec<PinData> = (1..=30).map(|i| sample_pin(&format!("p{i}"))).collect();
+    cache.append_feed(board_id, FeedType::BoardPins.as_str(), &cached_pins);
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        let mut feed_items: Vec<FeedItemEntry> = Vec::new();
+        let mut seen_ids = HashSet::new();
+
+        // Кэш 1..=25 и 26..=30
+        let b1 = resolve_next_feed_pins(
+            &cache,
+            board_id,
+            FeedType::BoardPins,
+            FeedBatchCursor {
+                cache_offset: 0,
+                cache_exhausted: false,
+                bookmark: None,
+            },
+            &mut seen_ids,
+            |_| async { panic!("unexpected network") },
+        )
+        .await
+        .unwrap();
+        assert_eq!(b1.pins.len(), 25);
+        assert!(!b1.cursor.cache_exhausted);
+        append_unique_feed_items(
+            &mut feed_items,
+            b1.pins
+                .into_iter()
+                .map(|p| FeedItemEntry::from_pin(p, None))
+                .collect(),
+        );
+
+        let b2 = resolve_next_feed_pins(
+            &cache,
+            board_id,
+            FeedType::BoardPins,
+            b1.cursor,
+            &mut seen_ids,
+            |_| async { panic!("unexpected network") },
+        )
+        .await
+        .unwrap();
+        assert_eq!(b2.pins.len(), 5);
+        assert!(b2.cursor.cache_exhausted);
+        append_unique_feed_items(
+            &mut feed_items,
+            b2.pins
+                .into_iter()
+                .map(|p| FeedItemEntry::from_pin(p, None))
+                .collect(),
+        );
+
+        // Переход в сеть: page 1 (1..=25) полностью в кэше, page 2 (26..=35) частично новая.
+        let b3 = resolve_next_feed_pins(
+            &cache,
+            board_id,
+            FeedType::BoardPins,
+            b2.cursor,
+            &mut seen_ids,
+            |bm| async move {
+                match bm.as_deref() {
+                    None => Ok((
+                        (1..=25).map(|i| sample_pin(&format!("p{i}"))).collect(),
+                        Some("bm2".into()),
+                    )),
+                    Some("bm2") => Ok((
+                        (26..=35).map(|i| sample_pin(&format!("p{i}"))).collect(),
+                        Some("bm3".into()),
+                    )),
+                    _ => unreachable!(),
+                }
+            },
+        )
+        .await
+        .unwrap();
+
+        let b3_ids: Vec<_> = b3.pins.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(b3_ids, vec!["p31", "p32", "p33", "p34", "p35"]);
+        assert_eq!(b3.cursor.bookmark.as_deref(), Some("bm3"));
+        assert!(b3.has_more);
+        append_unique_feed_items(
+            &mut feed_items,
+            b3.pins
+                .into_iter()
+                .map(|p| FeedItemEntry::from_pin(p, None))
+                .collect(),
+        );
+
+        // Зациклившийся bookmark от API не вызывает бесконечный цикл и завершает загрузку.
+        let b4 = resolve_next_feed_pins(
+            &cache,
+            board_id,
+            FeedType::BoardPins,
+            b3.cursor,
+            &mut seen_ids,
+            |bm| async move {
+                assert_eq!(bm.as_deref(), Some("bm3"));
+                Ok((vec![sample_pin("p35")], Some("bm3".into())))
+            },
+        )
+        .await
+        .unwrap();
+        assert!(b4.pins.is_empty());
+        assert!(!b4.has_more);
+
+        // Прямая проверка защитных хелперов дедупликации.
+        let extra = filter_unseen_pins(
+            vec![sample_pin("p1"), sample_pin("p36"), sample_pin("p36")],
+            &mut seen_ids,
+        );
+        assert_eq!(extra.len(), 1);
+        assert_eq!(extra[0].id, "p36");
+
+        append_unique_feed_items(
+            &mut feed_items,
+            vec![
+                FeedItemEntry::from_pin(sample_pin("p1"), None),
+                FeedItemEntry::from_pin(sample_pin("p36"), None),
+                FeedItemEntry::from_pin(sample_pin("p36"), None),
+            ],
+        );
+
+        let all_ids: Vec<_> = feed_items.iter().map(|e| e.pin.id.as_str()).collect();
+        let expected: Vec<String> = (1..=36).map(|i| format!("p{i}")).collect();
+        let expected_refs: Vec<&str> = expected.iter().map(String::as_str).collect();
+        assert_eq!(all_ids, expected_refs);
+    });
+
+    let _ = std::fs::remove_dir_all(root);
 }

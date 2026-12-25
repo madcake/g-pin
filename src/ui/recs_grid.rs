@@ -1,6 +1,6 @@
 use crate::models::{OpenPinTab, PinData, PinRecsSource};
 use crate::state::PinterestApp;
-use crate::state::tabs::tab_open_mode_for_click_count;
+use crate::state::tabs::tab_open_mode_for_mouse_down;
 use gpui_kit::component::button::*;
 use gpui_kit::component::grid_layout::{GridArea, GridItem, grid_layout};
 use gpui_kit::component::*;
@@ -257,8 +257,7 @@ pub fn render_recs_section(
                                                     cx.stop_propagation();
                                                     let pin = click_pin.clone();
                                                     let path = click_path.clone();
-                                                    let mode =
-                                                        tab_open_mode_for_click_count(event.click_count);
+                                                    let mode = tab_open_mode_for_mouse_down(event);
                                                     _ = weak_open.update(cx, |state, cx| {
                                                         state.open_pin_with_mode(
                                                             pin.clone(),
