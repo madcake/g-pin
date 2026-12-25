@@ -9,7 +9,7 @@ use crate::models::{Board, FeedType, OpenPinTab, SavedAppState};
 use crate::ui::add_pin_modal::AddPinForm;
 use crate::ui::boards_list::BoardsListDelegate;
 use crate::ui::feed_delegate::FeedItemEntry;
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::list::{ListEvent, ListState};
 use gpui_kit::component::select::{SelectItem, SelectState};
 use gpui_kit::component::VirtualListScrollHandle;
@@ -79,9 +79,13 @@ pub struct PinterestApp {
     pub boards_list: Entity<ListState<BoardsListDelegate>>,
     _boards_list_subscription: Subscription,
 
-    // Колонка 2: Лента пинов
+    // Колонка 2: Лента пинов и поиск
     pub status_text: String,
     pub feed_type: FeedType,
+    pub board_feed_type: FeedType,
+    pub search_input: Entity<InputState>,
+    pub active_search_query: Option<String>,
+    _search_input_subscription: Subscription,
     pub feed_items: Vec<FeedItemEntry>,
     pub selected_feed_idx: Option<usize>,
     pub is_loading_feed: bool,
@@ -151,6 +155,14 @@ impl PinterestApp {
                 .placeholder("Вставьте Cookie (Cmd+V)")
                 .masked(true)
         });
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Поиск пинов по ключевым словам..."));
+        let search_input_subscription =
+            cx.subscribe_in(&search_input, window, |this, _input, event, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.submit_global_search(window, cx);
+                }
+            });
         let repin_board_select =
             cx.new(|cx| SelectState::new(Vec::new(), None, window, cx).searchable(true));
         let boards_list = cx.new(|cx| {
@@ -194,6 +206,10 @@ impl PinterestApp {
             _boards_list_subscription: boards_list_subscription,
             status_text: "Введите Username и Cookie".into(),
             feed_type: FeedType::BoardPins,
+            board_feed_type: FeedType::BoardPins,
+            search_input,
+            active_search_query: None,
+            _search_input_subscription: search_input_subscription,
             feed_items: Vec::new(),
             selected_feed_idx: None,
             is_loading_feed: false,

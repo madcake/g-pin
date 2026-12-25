@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
   pull-requests: write
 
 env:
@@ -26,7 +26,7 @@ jobs:
       matrix:
         include:
           - name: macOS
-            os: macos-latest
+            os: macos-15
           - name: Windows
             os: windows-latest
 
@@ -56,18 +56,10 @@ jobs:
         run: cargo test --locked
 
   build-macos:
-    name: Build macOS (${{ matrix.arch }})
+    name: Build macOS (arm64 + x86_64)
     needs: verify-merged
     if: github.event.pull_request.merged == true
-    runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            target: aarch64-apple-darwin
-          - arch: x86_64
-            target: x86_64-apple-darwin
+    runs-on: macos-15
 
     steps:
       - name: Checkout merged base branch
@@ -75,36 +67,42 @@ jobs:
         with:
           ref: ${{ github.base_ref }}
 
-      - name: Install Rust toolchain (${{ matrix.target }})
+      - name: Install Rust macOS targets
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache Rust dependencies and build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release-${{ matrix.target }}
+          shared-key: release-macos
 
-      - name: Build release binary
-        run: cargo build --release --locked --target ${{ matrix.target }}
-
-      - name: Package macOS .app bundle
+      - name: Build and package macOS .app bundles
         shell: bash
         run: |
           set -euo pipefail
-          APP_DIR="dist/Grab Pinterest.app"
-          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" dist
-          cp "target/${{ matrix.target }}/release/grab-pinterest" "$APP_DIR/Contents/MacOS/grab-pinterest"
-          chmod +x "$APP_DIR/Contents/MacOS/grab-pinterest"
-          cp assets/Info.plist "$APP_DIR/Contents/Info.plist"
-          cp assets/AppIcon.icns "$APP_DIR/Contents/Resources/AppIcon.icns"
-          ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "dist/grab-pinterest-macos-${{ matrix.arch }}.zip"
+          mkdir -p dist
+          for entry in "arm64:aarch64-apple-darwin" "x86_64:x86_64-apple-darwin"; do
+            ARCH="${entry%%:*}"
+            TARGET="${entry#*:}"
+            cargo build --release --locked --target "$TARGET"
 
-      - name: Upload macOS artifact
+            WORK_DIR="dist/$ARCH"
+            APP_DIR="$WORK_DIR/Grab Pinterest.app"
+            rm -rf "$WORK_DIR"
+            mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+            cp "target/$TARGET/release/grab-pinterest" "$APP_DIR/Contents/MacOS/grab-pinterest"
+            chmod +x "$APP_DIR/Contents/MacOS/grab-pinterest"
+            cp assets/Info.plist "$APP_DIR/Contents/Info.plist"
+            cp assets/AppIcon.icns "$APP_DIR/Contents/Resources/AppIcon.icns"
+            ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "dist/grab-pinterest-macos-$ARCH.zip"
+          done
+
+      - name: Upload macOS artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: pr-${{ github.event.pull_request.number }}-macos-${{ matrix.arch }}
-          path: dist/grab-pinterest-macos-${{ matrix.arch }}.zip
+          name: pr-${{ github.event.pull_request.number }}-macos
+          path: dist/grab-pinterest-macos-*.zip
 
   build-windows:
     name: Build Windows (x86_64)
@@ -144,8 +142,8 @@ jobs:
           name: pr-${{ github.event.pull_request.number }}-windows-x86_64
           path: dist/grab-pinterest-windows-x86_64.zip
 
-  summarize-merge:
-    name: Summarize Merged PR Build
+  publish-release:
+    name: Publish PR Merge Release
     needs: [build-macos, build-windows]
     if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
@@ -157,7 +155,7 @@ jobs:
           path: merged-artifacts
           merge-multiple: true
 
-      - name: Generate SHA256 checksums and report
+      - name: Generate SHA256 checksums, publish release and report
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -170,11 +168,26 @@ jobs:
           cd merged-artifacts
           sha256sum grab-pinterest-*.zip > SHA256SUMS.txt
 
+          RELEASE_TAG="pr-$PR_NUMBER"
+          if gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" grab-pinterest-*.zip SHA256SUMS.txt --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "$RELEASE_TAG" grab-pinterest-*.zip SHA256SUMS.txt \
+              --repo "${{ github.repository }}" \
+              --target "$MERGE_SHA" \
+              --title "Grab Pinterest (PR #$PR_NUMBER)" \
+              --prerelease \
+              --generate-notes
+          fi
+
+          RELEASE_URL="$(gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" --json url --jq .url)"
+
           {
-            echo "### Merged PR #$PR_NUMBER Build Summary"
+            echo "### Merged PR #$PR_NUMBER Build & Release Summary"
             echo ""
             echo "- **Base branch:** \`$BASE_REF\`"
             echo "- **Merge commit:** \`$MERGE_SHA\`"
+            echo "- **Release:** $RELEASE_URL"
             echo "- **Workflow run:** $RUN_URL"
             echo ""
             echo "**SHA256 Checksums:**"
@@ -186,7 +199,7 @@ jobs:
           cat summary.md >> "$GITHUB_STEP_SUMMARY"
 
           if gh pr comment "$PR_NUMBER" --repo "${{ github.repository }}" --body-file summary.md >/dev/null 2>&1; then
-            echo "Posted merge build summary to PR #$PR_NUMBER"
+            echo "Posted merge release summary to PR #$PR_NUMBER"
           else
             echo "Skipping PR comment (insufficient token permissions or fork PR)"
           fi

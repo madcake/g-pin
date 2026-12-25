@@ -3,6 +3,7 @@ use crate::state::PinterestApp;
 use crate::ui::add_pin_modal::render_add_pin_modal;
 use crate::ui::feed_delegate::render_feed_virtual_list;
 use gpui_kit::component::button::*;
+use gpui_kit::component::input::Input;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -11,23 +12,47 @@ pub fn feed_mode_label(feed_type: FeedType) -> &'static str {
     match feed_type {
         FeedType::BoardPins => "Пины доски",
         FeedType::Recommendations => "Рекомендации",
+        FeedType::Search => "Поиск пинов",
     }
 }
 
 pub fn toggle_feed_type(feed_type: FeedType) -> FeedType {
     match feed_type {
         FeedType::BoardPins => FeedType::Recommendations,
-        FeedType::Recommendations => FeedType::BoardPins,
+        FeedType::Recommendations | FeedType::Search => FeedType::BoardPins,
     }
 }
 
-pub fn render_feed_column(app: &PinterestApp, cx: &mut Context<PinterestApp>) -> impl IntoElement {
-    let board_title = app
-        .selected_board()
-        .map(|b| b.name)
-        .unwrap_or_else(|| "Выберите доску".into());
+pub fn feed_header_title(
+    feed_type: FeedType,
+    active_search_query: Option<&str>,
+    selected_board_name: Option<&str>,
+) -> String {
+    if feed_type == FeedType::Search {
+        if let Some(q) = active_search_query.map(str::trim).filter(|q| !q.is_empty()) {
+            return format!("Поиск: «{q}»");
+        }
+        return "Поиск пинов".to_string();
+    }
+    selected_board_name.unwrap_or("Выберите доску").to_string()
+}
 
-    let mode_label = feed_mode_label(app.feed_type);
+pub fn render_feed_column(app: &PinterestApp, cx: &mut Context<PinterestApp>) -> impl IntoElement {
+    let selected_board_name = app.selected_board().map(|b| b.name);
+    let header_title = feed_header_title(
+        app.feed_type,
+        app.active_search_query.as_deref(),
+        selected_board_name.as_deref(),
+    );
+
+    let is_search_mode = app.feed_type == FeedType::Search;
+    let mode_label = if is_search_mode {
+        "К доске"
+    } else {
+        feed_mode_label(app.feed_type)
+    };
+    let can_clear_search =
+        is_search_mode || !app.search_input.read(cx).value().trim().is_empty();
 
     div()
         .v_flex()
@@ -54,7 +79,7 @@ pub fn render_feed_column(app: &PinterestApp, cx: &mut Context<PinterestApp>) ->
                                 .text_sm()
                                 .font_weight(FontWeight::BOLD)
                                 .overflow_hidden()
-                                .child(board_title),
+                                .child(header_title),
                         )
                         .child(
                             div()
@@ -62,6 +87,38 @@ pub fn render_feed_column(app: &PinterestApp, cx: &mut Context<PinterestApp>) ->
                                 .text_color(cx.theme().muted_foreground)
                                 .child(app.status_text.clone()),
                         ),
+                )
+                .child(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&app.search_input).small()),
+                        )
+                        .child(
+                            Button::new("btn-global-search")
+                                .primary()
+                                .xsmall()
+                                .icon(IconName::Search)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.submit_global_search(window, cx);
+                                })),
+                        )
+                        .when(can_clear_search, |row| {
+                            row.child(
+                                Button::new("btn-clear-search")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Close)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.clear_global_search(window, cx);
+                                    })),
+                            )
+                        }),
                 )
                 .child(
                     div()
@@ -74,7 +131,14 @@ pub fn render_feed_column(app: &PinterestApp, cx: &mut Context<PinterestApp>) ->
                                 .xsmall()
                                 .label(mode_label)
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.feed_type = toggle_feed_type(this.feed_type);
+                                    this.feed_type = match this.feed_type {
+                                        FeedType::Search => this.board_feed_type,
+                                        other => {
+                                            let next = toggle_feed_type(other);
+                                            this.board_feed_type = next;
+                                            next
+                                        }
+                                    };
                                     this.start_new_feed(false, cx);
                                 })),
                         )

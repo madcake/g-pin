@@ -6,7 +6,7 @@ Fast, GPU-accelerated desktop client for browsing Pinterest boards, exploring re
 
 - **Three-column desktop workspace**:
   - **Sidebar**: Cookie-based Pinterest session authentication, searchable boards list (`gpui-kit` `List`), and board pin counts.
-  - **Resizable Feed Column**: Virtualized feed switching between **Board Pins** (`Пины доски`) and **Board Recommendations** (`Рекомендации`) with incremental pagination and cached previews.
+  - **Resizable Feed Column**: Virtualized feed switching between **Board Pins** (`Пины доски`), **Board Recommendations** (`Рекомендации`), and **Global Keyword Search** (`BaseSearchResource` without requiring a board) with incremental pagination and cached previews.
   - **Pin Details & Multi-Tab Viewer**: Open multiple pins in tabs, toggle original (`orig`) image loading, zoom (`50%`–`400%` via buttons, double-click, or `Cmd/Ctrl + Scroll`) and pan zoomed images by dragging.
 - **Smart Pin Recommendations**:
   - Multi-stage recommendation cascade (`RelatedPinFeedResource` -> `RelatedModulesResource` -> metadata `BaseSearchResource` fallback) displayed in a dynamic 2-column masonry-style `GridLayout` with source badges and pagination.
@@ -66,8 +66,8 @@ cargo test
 
 ```text
 ├── .github/workflows/
-│   ├── ci.yml                 # PR & branch CI (check, clippy, test, macOS/Windows builds)
-│   ├── pr-merge.yml           # Post-merge PR verification, build artifacts & checksum summary
+│   ├── ci.yml                 # PR & commit CI (check, clippy, test on macOS & Windows)
+│   ├── pr-merge.yml           # Post-merge PR verification, release builds & prerelease publish
 │   └── release.yml            # Tag/manual release workflow (builds + SHA256SUMS + GitHub Release)
 ├── assets/                    # App icons (.png, .icns, .ico), Info.plist, Windows .rc
 ├── build.rs                   # Embeds Windows application icon resource
@@ -84,9 +84,8 @@ cargo test
 
 ## CI / Releases
 
-Every push and pull request runs `cargo check`, `cargo clippy -- -D warnings`, and `cargo test` on `macos-latest` and `windows-latest`, and builds downloadable artifacts:
-- `grab-pinterest-macos-arm64.zip` (`Grab Pinterest.app`)
-- `grab-pinterest-macos-x86_64.zip` (`Grab Pinterest.app`)
-- `grab-pinterest-windows-x86_64.zip` (`grab-pinterest.exe`)
+Every push and pull request runs `cargo check`, `cargo clippy -- -D warnings`, and `cargo test` on `macos-15` and `windows-latest`.
 
-Pushing a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) or triggering the **Release** workflow manually creates a GitHub Release with all platform archives and `SHA256SUMS.txt`.
+Release archives (`grab-pinterest-macos-arm64.zip`, `grab-pinterest-macos-x86_64.zip`, `grab-pinterest-windows-x86_64.zip`, plus `SHA256SUMS.txt`) are built and published automatically in two places:
+- **PR Merge (`pr-merge.yml`)**: Merging a pull request into `main`/`master` publishes a prerelease (`pr-<number>`) with checksums and posts the release link to the PR.
+- **Release (`release.yml`)**: Pushing a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) or triggering the **Release** workflow manually creates a GitHub Release.

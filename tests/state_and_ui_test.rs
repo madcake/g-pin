@@ -2,7 +2,7 @@ use gpui_kit::component::select::SelectItem;
 use gpui_kit::component::IndexPath;
 use grab_pinterest::models::{Board, FeedType, PinData, PinRecsSource};
 use grab_pinterest::state::auth::{build_board_select_items, validate_login_credentials};
-use grab_pinterest::state::feed::next_feed_index;
+use grab_pinterest::state::feed::{next_feed_index, normalize_search_query, search_cache_board_key};
 use grab_pinterest::state::mutations::{
     format_delete_pin_result, format_repin_result, should_refresh_feed_after_repin,
     validate_delete_pin_target, validate_new_pin_image_url, validate_repin_target,
@@ -13,7 +13,7 @@ use grab_pinterest::state::tabs::{
 };
 use grab_pinterest::state::BoardSelectItem;
 use grab_pinterest::ui::boards_list::BoardsListDelegate;
-use grab_pinterest::ui::feed::{feed_mode_label, toggle_feed_type};
+use grab_pinterest::ui::feed::{feed_header_title, feed_mode_label, toggle_feed_type};
 use grab_pinterest::ui::recs_grid::recs_source_label;
 use grab_pinterest::ui::zoom_viewer::{
     detail_image_status_label, resolve_detail_image, DetailImageStatus,
@@ -164,6 +164,7 @@ fn auth_and_new_pin_validation_and_ui_labels_work() {
 
     assert_eq!(feed_mode_label(FeedType::BoardPins), "Пины доски");
     assert_eq!(feed_mode_label(FeedType::Recommendations), "Рекомендации");
+    assert_eq!(feed_mode_label(FeedType::Search), "Поиск пинов");
     assert_eq!(
         toggle_feed_type(FeedType::BoardPins),
         FeedType::Recommendations
@@ -171,6 +172,34 @@ fn auth_and_new_pin_validation_and_ui_labels_work() {
     assert_eq!(
         toggle_feed_type(FeedType::Recommendations),
         FeedType::BoardPins
+    );
+    assert_eq!(toggle_feed_type(FeedType::Search), FeedType::BoardPins);
+
+    assert_eq!(
+        feed_header_title(FeedType::Search, Some("  scandi chair "), Some("Posters")),
+        "Поиск: «scandi chair»"
+    );
+    assert_eq!(
+        feed_header_title(FeedType::Search, Some("   "), None),
+        "Поиск пинов"
+    );
+    assert_eq!(
+        feed_header_title(FeedType::BoardPins, Some("scandi"), Some("Posters")),
+        "Posters"
+    );
+    assert_eq!(
+        feed_header_title(FeedType::BoardPins, None, None),
+        "Выберите доску"
+    );
+
+    assert!(normalize_search_query("   ").is_err());
+    assert_eq!(
+        normalize_search_query("  nordic  poster  "),
+        Ok("nordic  poster".to_string())
+    );
+    assert_eq!(
+        search_cache_board_key("  Nordic   Poster! "),
+        "q_nordic_poster_"
     );
 
     assert_eq!(

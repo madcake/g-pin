@@ -59,30 +59,34 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
     let ci_workflow =
         std::fs::read_to_string(&ci_workflow_path).expect(".github/workflows/ci.yml must exist");
     for required in [
-        "macos-latest",
+        "macos-15",
         "windows-latest",
         "actions/checkout@v6",
-        "actions/upload-artifact@v7",
         "Swatinem/rust-cache@v2",
-        "cargo test",
+        "cargo check",
         "cargo clippy",
-        "aarch64-apple-darwin",
-        "x86_64-apple-darwin",
-        "x86_64-pc-windows-msvc",
-        "Grab Pinterest.app",
-        "grab-pinterest.exe",
+        "cargo test",
     ] {
         assert!(
             ci_workflow.contains(required),
             "CI workflow must contain {required}"
         );
     }
+    for forbidden in ["cargo build --release", "upload-artifact"] {
+        assert!(
+            !ci_workflow.contains(forbidden),
+            "CI workflow must not build release artifacts on each commit ({forbidden})"
+        );
+    }
 
     let pr_merge_workflow = std::fs::read_to_string(&pr_merge_workflow_path)
         .expect(".github/workflows/pr-merge.yml must exist");
     for required in [
+        "macos-15",
+        "windows-latest",
         "types: [closed]",
         "github.event.pull_request.merged == true",
+        "contents: write",
         "actions/checkout@v6",
         "actions/upload-artifact@v7",
         "actions/download-artifact@v7",
@@ -91,7 +95,10 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
         "aarch64-apple-darwin",
         "x86_64-apple-darwin",
         "x86_64-pc-windows-msvc",
+        "Grab Pinterest.app",
+        "grab-pinterest.exe",
         "SHA256SUMS.txt",
+        "gh release create",
     ] {
         assert!(
             pr_merge_workflow.contains(required),
@@ -102,6 +109,8 @@ fn macos_and_windows_icon_assets_and_ci_workflow_are_valid() {
     let release_workflow = std::fs::read_to_string(&release_workflow_path)
         .expect(".github/workflows/release.yml must exist");
     for required in [
+        "macos-15",
+        "windows-latest",
         "tags: [\"v*\"]",
         "contents: write",
         "actions/checkout@v6",

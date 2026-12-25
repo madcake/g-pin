@@ -14,26 +14,137 @@ pub fn next_feed_index(current: Option<usize>, step: isize, len: usize) -> Optio
     })
 }
 
+pub fn normalize_search_query(raw: &str) -> std::result::Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Введите ключевые слова для поиска пинов.");
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn search_cache_board_key(query: &str) -> String {
+    let normalized: String = query
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join("_");
+    let safe: String = normalized
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if safe.is_empty() {
+        "search".to_string()
+    } else {
+        format!("q_{safe}")
+    }
+}
+
 impl PinterestApp {
     pub fn select_board(&mut self, board_id: String, cx: &mut Context<Self>) {
-        if self.selected_board_id.as_deref() == Some(board_id.as_str()) && !self.feed_items.is_empty()
+        if self.selected_board_id.as_deref() == Some(board_id.as_str())
+            && self.feed_type != FeedType::Search
+            && !self.feed_items.is_empty()
         {
             return;
         }
         self.selected_board_id = Some(board_id);
+        if self.feed_type == FeedType::Search {
+            self.feed_type = self.board_feed_type;
+        }
         self.persist_state();
         self.start_new_feed(false, cx);
     }
 
-    pub fn start_new_feed(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
-        let Some(board) = self.selected_board() else {
-            self.status_text = "Выберите доску в левой колонке.".into();
+    pub fn submit_global_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw_query = self.search_input.read(cx).value().to_string();
+        let query = match normalize_search_query(&raw_query) {
+            Ok(q) => q,
+            Err(msg) => {
+                self.status_text = msg.into();
+                cx.notify();
+                return;
+            }
+        };
+        if self.client.is_none() {
+            self.status_text = "Сначала войдите в аккаунт Pinterest.".into();
             cx.notify();
             return;
+        }
+
+        if self.feed_type != FeedType::Search {
+            self.board_feed_type = self.feed_feed_non_search();
+        }
+        self.active_search_query = Some(query);
+        self.feed_type = FeedType::Search;
+        window.focus(&self.focus_handle, cx);
+        self.start_new_feed(false, cx);
+    }
+
+    pub fn clear_global_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.active_search_query = None;
+        if self.feed_type == FeedType::Search {
+            self.feed_type = self.board_feed_type;
+            if self.selected_board().is_some() {
+                self.start_new_feed(false, cx);
+            } else {
+                self.feed_generation = self.feed_generation.wrapping_add(1);
+                self.is_loading_feed = false;
+                self.feed_items.clear();
+                self.selected_feed_idx = None;
+                self.current_bookmark = None;
+                self.cache_offset = 0;
+                self.has_more = false;
+                self.status_text = "Поиск сброшен".into();
+                cx.notify();
+            }
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn feed_feed_non_search(&self) -> FeedType {
+        match self.feed_type {
+            FeedType::Search => self.board_feed_type,
+            other => other,
+        }
+    }
+
+    pub fn start_new_feed(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
+        let cache_board_id = match self.feed_type {
+            FeedType::Search => {
+                let Some(query) = self
+                    .active_search_query
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|q| !q.is_empty())
+                else {
+                    self.status_text = "Введите ключевые слова для поиска пинов.".into();
+                    cx.notify();
+                    return;
+                };
+                search_cache_board_key(query)
+            }
+            FeedType::BoardPins | FeedType::Recommendations => {
+                let Some(board) = self.selected_board() else {
+                    self.status_text = "Выберите доску в левой колонке.".into();
+                    cx.notify();
+                    return;
+                };
+                board.id
+            }
         };
 
         if force_refresh {
-            self.cache.clear_feed(&board.id, self.feed_type.as_str());
+            self.cache
+                .clear_feed(&cache_board_id, self.feed_type.as_str());
         }
 
         self.feed_generation = self.feed_generation.wrapping_add(1);
@@ -52,19 +163,43 @@ impl PinterestApp {
         if self.is_loading_feed || !self.has_more {
             return;
         }
-        let (Some(client), Some(board)) = (self.client.clone(), self.selected_board()) else {
+        let Some(client) = self.client.clone() else {
             return;
         };
 
+        let feed_type = self.feed_type;
+        let (target_key, target_label, search_query) = match feed_type {
+            FeedType::Search => {
+                let Some(query) = self
+                    .active_search_query
+                    .clone()
+                    .map(|q| q.trim().to_string())
+                    .filter(|q| !q.is_empty())
+                else {
+                    return;
+                };
+                (
+                    search_cache_board_key(&query),
+                    format!("Поиск: «{}»", query),
+                    Some(query),
+                )
+            }
+            FeedType::BoardPins | FeedType::Recommendations => {
+                let Some(board) = self.selected_board() else {
+                    return;
+                };
+                (board.id, board.name, None)
+            }
+        };
+
         self.is_loading_feed = true;
-        self.status_text = format!("Загрузка: {}...", board.name);
+        self.status_text = format!("Загрузка: {}...", target_label);
         cx.notify();
 
-        let feed_type = self.feed_type;
         let feed_generation = self.feed_generation;
         let image_bucket = match feed_type {
             FeedType::BoardPins => CacheBucket::BoardPins,
-            FeedType::Recommendations => CacheBucket::General,
+            FeedType::Recommendations | FeedType::Search => CacheBucket::General,
         };
         let cache = self.cache.clone();
         let offset = self.cache_offset;
@@ -74,7 +209,7 @@ impl PinterestApp {
         cx.spawn(async move |this, cx| {
             let task_res = rt
                 .spawn(async move {
-                    let cached = cache.load_feed(&board.id, feed_type.as_str());
+                    let cached = cache.load_feed(&target_key, feed_type.as_str());
                     if offset < cached.len() {
                         let end = (offset + 25).min(cached.len());
                         let batch = cached[offset..end].to_vec();
@@ -89,17 +224,23 @@ impl PinterestApp {
 
                     let (pins, next_bm) = match feed_type {
                         FeedType::BoardPins => {
-                            client.fetch_board_feed(&board.id, &board.name, bookmark).await?
+                            client
+                                .fetch_board_feed(&target_key, &target_label, bookmark)
+                                .await?
                         }
                         FeedType::Recommendations => {
                             let reset_bookmark = bookmark.is_none();
                             client
-                                .board_recommendations(&board.id, 50, bookmark, reset_bookmark)
+                                .board_recommendations(&target_key, 50, bookmark, reset_bookmark)
                                 .await?
+                        }
+                        FeedType::Search => {
+                            let query = search_query.unwrap_or_default();
+                            client.search_pins(&query, bookmark).await?
                         }
                     };
 
-                    cache.append_feed(&board.id, feed_type.as_str(), &pins);
+                    cache.append_feed(&target_key, feed_type.as_str(), &pins);
                     let has_more = next_bm.is_some() && !pins.is_empty();
                     let loaded: Vec<FeedItemEntry> = client
                         .download_pin_previews_in(image_bucket, pins)
@@ -137,7 +278,7 @@ impl PinterestApp {
                 cx.notify();
             });
         })
-            .detach();
+        .detach();
     }
 
     pub fn navigate_feed(&mut self, step: isize, cx: &mut Context<Self>) {

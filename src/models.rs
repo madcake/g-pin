@@ -46,6 +46,7 @@ impl PinData {
 pub enum FeedType {
     BoardPins,
     Recommendations,
+    Search,
 }
 
 impl FeedType {
@@ -53,6 +54,7 @@ impl FeedType {
         match self {
             FeedType::BoardPins => "pins",
             FeedType::Recommendations => "recs",
+            FeedType::Search => "search",
         }
     }
 }
