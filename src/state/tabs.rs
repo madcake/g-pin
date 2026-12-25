@@ -76,7 +76,7 @@ pub enum TabOpenMode {
     Preview,
     /// Двойной щелчок по пину: создаёт новую закреплённую вкладку и переключается на неё
     NewPinnedTab,
-    /// CMD+ЛКМ (Ctrl+ЛКМ на Linux/Windows): создаёт новую закреплённую вкладку в фоне, без переключения
+    /// СКМ или CMD+ЛКМ (Ctrl+ЛКМ на Linux/Windows): создаёт новую закреплённую вкладку в фоне, без переключения
     NewPinnedTabBackground,
 }
 
@@ -113,16 +113,22 @@ pub fn tab_open_mode_for_click_count(click_count: usize) -> TabOpenMode {
     tab_open_mode_for_click(click_count, false)
 }
 
-pub fn tab_open_mode_for_mouse_down(event: &gpui_kit::MouseDownEvent) -> TabOpenMode {
-    let new_tab_modifier =
-        event.modifiers.platform || (cfg!(not(target_os = "macos")) && event.modifiers.control);
-    tab_open_mode_for_click(event.click_count, new_tab_modifier)
+pub fn tab_open_mode_for_mouse_down(event: &gpui_kit::MouseDownEvent) -> Option<TabOpenMode> {
+    match event.button {
+        gpui_kit::MouseButton::Middle => Some(TabOpenMode::NewPinnedTabBackground),
+        gpui_kit::MouseButton::Left => {
+            let new_tab_modifier = event.modifiers.platform
+                || (cfg!(not(target_os = "macos")) && event.modifiers.control);
+            Some(tab_open_mode_for_click(event.click_count, new_tab_modifier))
+        }
+        _ => None,
+    }
 }
 
 /// Определяет, куда должен быть открыт пин:
 /// - При `Preview`: если уже есть открытый закреплённый таб с таким же пином, он активируется;
 ///   иначе, если есть текущий `preview`-таб, заменяет его; иначе создаёт новый `preview`-таб.
-/// - При `NewPinnedTab` (двойной щелчок по пину) / `NewPinnedTabBackground` (CMD+ЛКМ):
+/// - При `NewPinnedTab` (двойной щелчок по пину) / `NewPinnedTabBackground` (СКМ или CMD+ЛКМ):
 ///   всегда создаёт новую закреплённую вкладку.
 pub fn resolve_tab_open_action(
     tabs: &[TabMetaState],
