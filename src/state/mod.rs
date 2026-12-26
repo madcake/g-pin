@@ -132,6 +132,7 @@ pub struct PinterestApp {
 
     // Центральный редактор + нижняя панель деталей + правая панель рекомендаций
     pub editor_viewport_size: Option<(f32, f32)>,
+    pub editor_viewport_bounds: Option<(f32, f32, f32, f32)>,
     pub recs_panel_width: f32,
     pub repin_board_select: Entity<SelectState<Vec<BoardSelectItem>>>,
     pub repinning_pin_id: Option<String>,
@@ -317,6 +318,7 @@ impl PinterestApp {
             feed_scroll_handle: VirtualListScrollHandle::new(),
             col2_width,
             editor_viewport_size: None,
+            editor_viewport_bounds: None,
             recs_panel_width,
             repin_board_select,
             repinning_pin_id: None,

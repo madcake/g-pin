@@ -17,8 +17,8 @@ use gpin::state::mutations::{
     validate_delete_pin_target, validate_new_pin_image_url, validate_repin_target,
 };
 use gpin::state::tabs::{
-    append_unique_recommendations, compute_clamped_pan, compute_next_zoom,
-    next_active_tab_after_close,
+    append_unique_recommendations, compute_clamped_pan, compute_focal_pan_after_zoom,
+    compute_next_zoom, next_active_tab_after_close, step_smooth_zoom,
 };
 use gpin::state::BoardSelectItem;
 use gpin::ui::boards_list::BoardsListDelegate;
@@ -107,25 +107,71 @@ fn zoom_and_pan_calculations_clamp_within_viewport_bounds() {
     );
     assert!(
         zoom_delta_from_scroll(gpui_kit::ScrollDelta::Lines(gpui_kit::point(0.0, 1.0)))
-            .is_some_and(|d| (0.0..=0.5).contains(&d) && d > 0.0)
+            .is_some_and(|d| (0.0..=0.3).contains(&d) && d > 0.0)
     );
     assert!(
         zoom_delta_from_scroll(gpui_kit::ScrollDelta::Lines(gpui_kit::point(0.0, -1.0)))
-            .is_some_and(|d| (-0.5..0.0).contains(&d))
+            .is_some_and(|d| (-0.3..0.0).contains(&d))
     );
     assert!(
         zoom_delta_from_scroll(gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
             gpui_kit::px(0.0),
             gpui_kit::px(10.0),
         )))
-        .is_some_and(|d| (d - 0.08).abs() < 1e-5)
+        .is_some_and(|d| (d - 0.045).abs() < 1e-5)
     );
     assert_eq!(
         zoom_delta_from_scroll(gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
             gpui_kit::px(0.0),
             gpui_kit::px(-100.0),
         ))),
-        Some(-0.25)
+        Some(-0.18)
+    );
+
+    // Плавная покадровая интерполяция zoom и pan сходится к цели без резких скачков
+    let mut z = 1.0;
+    let mut px_val = 0.0;
+    let mut py_val = 0.0;
+    let running_1 = step_smooth_zoom(&mut z, 2.0, &mut px_val, -120.0, &mut py_val, -80.0, 1.0 / 60.0);
+    assert!(running_1);
+    assert!(z > 1.0 && z < 1.5);
+    assert!(px_val < 0.0 && px_val > -120.0);
+    assert!(py_val < 0.0 && py_val > -80.0);
+
+    for _ in 0..40 {
+        step_smooth_zoom(&mut z, 2.0, &mut px_val, -120.0, &mut py_val, -80.0, 1.0 / 60.0);
+    }
+    let settled = !step_smooth_zoom(&mut z, 2.0, &mut px_val, -120.0, &mut py_val, -80.0, 1.0 / 60.0);
+    assert!(settled);
+    assert_eq!((z, px_val, py_val), (2.0, -120.0, -80.0));
+
+    // Фокусный zoom удерживает точку под курсором и корректно сбрасывается при возврате к 1.0
+    let (fx, fy) = compute_focal_pan_after_zoom(
+        1.0,
+        2.0,
+        0.0,
+        0.0,
+        Some((400.0, 400.0)),
+        Some((1000, 1000)),
+        500.0,
+        500.0,
+        460.0,
+    );
+    assert!((-420.0..0.0).contains(&fx));
+    assert!((-420.0..0.0).contains(&fy));
+    assert_eq!(
+        compute_focal_pan_after_zoom(
+            2.0,
+            1.0,
+            fx,
+            fy,
+            Some((400.0, 400.0)),
+            Some((1000, 1000)),
+            500.0,
+            500.0,
+            460.0,
+        ),
+        (0.0, 0.0)
     );
 }
 

@@ -11,6 +11,11 @@ const BASE_IMAGE_WIDTH: f32 = 460.0;
 const VIEWPORT_WIDTH: f32 = 496.0;
 const VIEWPORT_HEIGHT: f32 = 540.0;
 const PIN_RECS_PAGE_SIZE: usize = 25;
+pub const MIN_ZOOM: f32 = 0.5;
+pub const MAX_ZOOM: f32 = 4.0;
+const ZOOM_LERP_RATE_PER_SEC: f32 = 18.0;
+const ZOOM_SETTLE_EPSILON: f32 = 0.002;
+const PAN_SETTLE_EPSILON: f32 = 0.5;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SavePinOutcome {
@@ -295,10 +300,99 @@ pub fn pin_save_status_message(result: &anyhow::Result<SavePinOutcome>) -> Optio
 
 pub fn compute_next_zoom(current_zoom: f32, delta: f32, reset_to: Option<f32>) -> f32 {
     if let Some(exact) = reset_to {
-        exact.clamp(0.5, 4.0)
+        exact.clamp(MIN_ZOOM, MAX_ZOOM)
     } else {
-        (current_zoom + delta).clamp(0.5, 4.0)
+        (current_zoom + delta).clamp(MIN_ZOOM, MAX_ZOOM)
     }
+}
+
+/// Плавно интерполирует `zoom`, `pan_x` и `pan_y` к целевым значениям на основе `dt_secs`
+/// по экспоненциальному затуханию (`1 - e^(-rate * dt)`), независимому от частоты кадров.
+/// Возвращает `true`, если анимация ещё продолжается и нужен следующий кадр.
+pub fn step_smooth_zoom(
+    zoom: &mut f32,
+    target_zoom: f32,
+    pan_x: &mut f32,
+    target_pan_x: f32,
+    pan_y: &mut f32,
+    target_pan_y: f32,
+    dt_secs: f32,
+) -> bool {
+    let dt = dt_secs.clamp(0.0, 0.05);
+    let alpha = if dt <= 0.0 {
+        0.0
+    } else {
+        1.0 - (-ZOOM_LERP_RATE_PER_SEC * dt).exp()
+    };
+
+    *zoom += (target_zoom - *zoom) * alpha;
+    *pan_x += (target_pan_x - *pan_x) * alpha;
+    *pan_y += (target_pan_y - *pan_y) * alpha;
+
+    let zoom_done = (target_zoom - *zoom).abs() < ZOOM_SETTLE_EPSILON;
+    let pan_done = (target_pan_x - *pan_x).abs() < PAN_SETTLE_EPSILON
+        && (target_pan_y - *pan_y).abs() < PAN_SETTLE_EPSILON;
+
+    if zoom_done && pan_done {
+        *zoom = target_zoom;
+        *pan_x = target_pan_x;
+        *pan_y = target_pan_y;
+        false
+    } else {
+        true
+    }
+}
+
+/// Вычисляет целевые `(pan_x, pan_y)` при смене масштаба `old_zoom -> new_zoom`,
+/// удерживая точку под курсором (в локальных координатах viewport) на том же месте изображения.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_focal_pan_after_zoom(
+    old_zoom: f32,
+    new_zoom: f32,
+    pan_x: f32,
+    pan_y: f32,
+    cursor_local: Option<(f32, f32)>,
+    image_size: Option<(u32, u32)>,
+    viewport_width: f32,
+    viewport_height: f32,
+    base_image_width: f32,
+) -> (f32, f32) {
+    if new_zoom <= 1.01 {
+        return (0.0, 0.0);
+    }
+
+    let safe_old = old_zoom.max(MIN_ZOOM);
+    let ratio = new_zoom / safe_old;
+
+    let aspect = match image_size {
+        Some((w, h)) if w > 0 => h as f32 / w as f32,
+        _ => 1.4,
+    };
+
+    // Если переходим из fit-режима (old_zoom <= 1.01), ориентируемся от центра вьюпорта или курсора
+    let (fx, fy) = cursor_local.unwrap_or((viewport_width * 0.5, viewport_height * 0.5));
+    let (start_pan_x, start_pan_y) = if old_zoom <= 1.01 {
+        let fit_w = base_image_width;
+        let fit_h = fit_w * aspect;
+        let centered_x = ((viewport_width - fit_w) * 0.5).min(0.0);
+        let centered_y = ((viewport_height - fit_h) * 0.5).min(0.0);
+        (centered_x, centered_y)
+    } else {
+        (pan_x, pan_y)
+    };
+
+    let next_pan_x = fx - (fx - start_pan_x) * ratio;
+    let next_pan_y = fy - (fy - start_pan_y) * ratio;
+
+    compute_clamped_pan_in_viewport(
+        new_zoom,
+        image_size,
+        next_pan_x,
+        next_pan_y,
+        viewport_width,
+        viewport_height,
+        base_image_width,
+    )
 }
 
 pub fn compute_clamped_pan_in_viewport(
@@ -416,8 +510,12 @@ impl PinterestApp {
                 image_size,
                 is_loading_orig: false,
                 zoom: 1.0,
+                target_zoom: 1.0,
                 pan_x: 0.0,
+                target_pan_x: 0.0,
                 pan_y: 0.0,
+                target_pan_y: 0.0,
+                zoom_anim_last_tick_ms: None,
                 drag_anchor: None,
                 recommendations: Vec::new(),
                 recs_grid_state,
@@ -589,8 +687,12 @@ impl PinterestApp {
             image_size: src.image_size,
             is_loading_orig: src.is_loading_orig,
             zoom: 1.0,
+            target_zoom: 1.0,
             pan_x: 0.0,
+            target_pan_x: 0.0,
             pan_y: 0.0,
+            target_pan_y: 0.0,
+            zoom_anim_last_tick_ms: None,
             drag_anchor: None,
             recommendations: src.recommendations.clone(),
             recs_grid_state,
@@ -739,8 +841,12 @@ impl PinterestApp {
                     image_size: initial_size,
                     is_loading_orig: needs_orig_download,
                     zoom: 1.0,
+                    target_zoom: 1.0,
                     pan_x: 0.0,
+                    target_pan_x: 0.0,
                     pan_y: 0.0,
+                    target_pan_y: 0.0,
+                    zoom_anim_last_tick_ms: None,
                     drag_anchor: None,
                     recommendations: Vec::new(),
                     recs_grid_state,
@@ -763,8 +869,12 @@ impl PinterestApp {
                     image_size: initial_size,
                     is_loading_orig: needs_orig_download,
                     zoom: 1.0,
+                    target_zoom: 1.0,
                     pan_x: 0.0,
+                    target_pan_x: 0.0,
                     pan_y: 0.0,
+                    target_pan_y: 0.0,
+                    zoom_anim_last_tick_ms: None,
                     drag_anchor: None,
                     recommendations: Vec::new(),
                     recs_grid_state,
@@ -1025,6 +1135,17 @@ impl PinterestApp {
         reset_to: Option<f32>,
         cx: &mut Context<Self>,
     ) {
+        self.adjust_active_tab_zoom_at(delta, reset_to, None, false, cx);
+    }
+
+    pub fn adjust_active_tab_zoom_at(
+        &mut self,
+        delta: f32,
+        reset_to: Option<f32>,
+        cursor_local: Option<(f32, f32)>,
+        proportional_scroll: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(idx) = self.active_tab_idx else {
             return;
         };
@@ -1033,22 +1154,103 @@ impl PinterestApp {
             return;
         };
 
-        tab.zoom = compute_next_zoom(tab.zoom, delta, reset_to);
+        let old_target = tab.target_zoom;
+        let next_target = if let Some(exact) = reset_to {
+            exact.clamp(MIN_ZOOM, MAX_ZOOM)
+        } else if proportional_scroll {
+            (old_target * (1.0 + delta)).clamp(MIN_ZOOM, MAX_ZOOM)
+        } else {
+            compute_next_zoom(old_target, delta, None)
+        };
 
-        if tab.zoom <= 1.01 {
-            tab.pan_x = 0.0;
-            tab.pan_y = 0.0;
+        tab.target_zoom = next_target;
+
+        if next_target <= 1.01 {
+            tab.target_pan_x = 0.0;
+            tab.target_pan_y = 0.0;
             tab.drag_anchor = None;
         } else {
+            let (vw, vh) = viewport
+                .filter(|(w, h)| *w > 0.0 && *h > 0.0)
+                .unwrap_or((VIEWPORT_WIDTH, VIEWPORT_HEIGHT));
+            let base_w = crate::ui::dock_panels::editor_base_image_width(Some(vw));
+            let (next_px, next_py) = compute_focal_pan_after_zoom(
+                old_target,
+                next_target,
+                tab.target_pan_x,
+                tab.target_pan_y,
+                cursor_local,
+                tab.image_size,
+                vw,
+                vh,
+                base_w,
+            );
+            tab.target_pan_x = next_px;
+            tab.target_pan_y = next_py;
+        }
+
+        tab.zoom_anim_last_tick_ms = Some(now_millis());
+        cx.notify();
+    }
+
+    pub fn advance_active_tab_zoom_animation(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(idx) = self.active_tab_idx else {
+            return false;
+        };
+        let viewport = self.editor_viewport_size;
+        let Some(tab) = self.open_tabs.get_mut(idx) else {
+            return false;
+        };
+
+        let is_animating = (tab.target_zoom - tab.zoom).abs() >= ZOOM_SETTLE_EPSILON
+            || (tab.target_pan_x - tab.pan_x).abs() >= PAN_SETTLE_EPSILON
+            || (tab.target_pan_y - tab.pan_y).abs() >= PAN_SETTLE_EPSILON;
+        if !is_animating {
+            let changed = (tab.zoom - tab.target_zoom).abs() > f32::EPSILON
+                || (tab.pan_x - tab.target_pan_x).abs() > f32::EPSILON
+                || (tab.pan_y - tab.target_pan_y).abs() > f32::EPSILON
+                || tab.zoom_anim_last_tick_ms.is_some();
+            tab.zoom = tab.target_zoom;
+            tab.pan_x = tab.target_pan_x;
+            tab.pan_y = tab.target_pan_y;
+            tab.zoom_anim_last_tick_ms = None;
+            if changed {
+                cx.notify();
+            }
+            return false;
+        }
+
+        let now = now_millis();
+        let prev = tab.zoom_anim_last_tick_ms.replace(now).unwrap_or(now);
+        let dt_secs = (now.saturating_sub(prev) as f32 / 1000.0).max(1.0 / 120.0);
+
+        let still_running = step_smooth_zoom(
+            &mut tab.zoom,
+            tab.target_zoom,
+            &mut tab.pan_x,
+            tab.target_pan_x,
+            &mut tab.pan_y,
+            tab.target_pan_y,
+            dt_secs,
+        );
+        if tab.zoom > 1.01 {
             clamp_tab_pan(tab, viewport);
         }
+        if !still_running {
+            tab.zoom_anim_last_tick_ms = None;
+        }
         cx.notify();
+        still_running
     }
 
     pub fn start_image_pan(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(idx) = self.active_tab_idx else { return };
         let Some(tab) = self.open_tabs.get_mut(idx) else { return };
-        if tab.zoom > 1.01 {
+        if tab.zoom > 1.01 || tab.target_zoom > 1.01 {
+            tab.zoom = tab.target_zoom;
+            tab.pan_x = tab.target_pan_x;
+            tab.pan_y = tab.target_pan_y;
+            tab.zoom_anim_last_tick_ms = None;
             tab.drag_anchor = Some((f32::from(pos.x) - tab.pan_x, f32::from(pos.y) - tab.pan_y));
             cx.notify();
         }
@@ -1062,6 +1264,8 @@ impl PinterestApp {
             tab.pan_x = f32::from(pos.x) - anchor_x;
             tab.pan_y = f32::from(pos.y) - anchor_y;
             clamp_tab_pan(tab, viewport);
+            tab.target_pan_x = tab.pan_x;
+            tab.target_pan_y = tab.pan_y;
             cx.notify();
         }
     }
@@ -1159,6 +1363,11 @@ impl PinterestApp {
         })
         .detach();
     }
+}
+
+fn now_millis() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
 }
 
 fn clamp_tab_pan(tab: &mut OpenPinTab, viewport: Option<(f32, f32)>) {

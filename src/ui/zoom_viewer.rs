@@ -58,16 +58,16 @@ pub fn zoom_delta_from_scroll(delta: ScrollDelta) -> Option<f32> {
     let step = match delta {
         ScrollDelta::Pixels(p) => {
             let y = f32::from(p.y);
-            if y.abs() < 0.1 {
+            if y.abs() < 0.05 {
                 return None;
             }
-            (y * 0.008).clamp(-0.25, 0.25)
+            (y * 0.0045).clamp(-0.18, 0.18)
         }
         ScrollDelta::Lines(l) => {
             if l.y.abs() < f32::EPSILON {
                 return None;
             }
-            (l.y * 0.15).clamp(-0.5, 0.5)
+            (l.y * 0.08).clamp(-0.3, 0.3)
         }
     };
     Some(step)
@@ -100,6 +100,10 @@ pub fn render_zoom_viewer(
         preview_asset,
     );
     let zoom = tab.zoom;
+    let target_zoom = tab.target_zoom;
+    let is_animating = (target_zoom - zoom).abs() >= 0.002
+        || (tab.target_pan_x - tab.pan_x).abs() >= 0.5
+        || (tab.target_pan_y - tab.pan_y).abs() >= 0.5;
     let is_zoomed = zoom > 1.01;
     let is_dragging = tab.drag_anchor.is_some();
     let viewport_w = app_entity
@@ -107,9 +111,9 @@ pub fn render_zoom_viewer(
         .editor_viewport_size
         .map(|(w, _)| w);
     let target_width = px(editor_base_image_width(viewport_w) * zoom);
-    let zoom_percent = format!("{}%", (zoom * 100.0).round() as i32);
+    let zoom_percent = format!("{}%", (target_zoom * 100.0).round() as i32);
     let detail_img_id = SharedString::from(format!("detail-pin-img-{}", tab.pin.id));
-    let status_label = detail_image_status_label(resolved.status, is_zoomed);
+    let status_label = detail_image_status_label(resolved.status, is_zoomed || target_zoom > 1.01);
 
     let weak_measure = app_entity.downgrade();
     let weak_down = app_entity.downgrade();
@@ -120,6 +124,16 @@ pub fn render_zoom_viewer(
     let weak_zoom_reset = app_entity.downgrade();
     let weak_zoom_in = app_entity.downgrade();
     let weak_zoom_200 = app_entity.downgrade();
+
+    if is_animating {
+        let weak_anim = app_entity.downgrade();
+        window.on_next_frame(move |window, cx| {
+            window.refresh();
+            _ = weak_anim.update(cx, |state, cx| {
+                state.advance_active_tab_zoom_animation(cx);
+            });
+        });
+    }
 
     div()
         .v_flex()
@@ -173,11 +187,14 @@ pub fn render_zoom_viewer(
                     .w_full()
                     .min_h_0()
                     .on_prepaint(move |bounds, _, cx| {
+                        let x = f32::from(bounds.origin.x);
+                        let y = f32::from(bounds.origin.y);
                         let w = f32::from(bounds.size.width);
                         let h = f32::from(bounds.size.height);
                         if w > 0.0 && h > 0.0 {
                             _ = weak_measure.update(cx, |state, _| {
                                 state.editor_viewport_size = Some((w, h));
+                                state.editor_viewport_bounds = Some((x, y, w, h));
                             });
                         }
                     })
@@ -193,9 +210,12 @@ pub fn render_zoom_viewer(
                         move |event: &MouseDownEvent, _, cx| {
                             _ = weak_down.update(cx, |state, cx| {
                                 if event.click_count == 2 {
-                                    let next = if zoom > 1.05 { 1.0 } else { 2.0 };
-                                    state.adjust_active_tab_zoom(0.0, Some(next), cx);
-                                } else if zoom > 1.01 {
+                                    let next = if target_zoom > 1.05 { 1.0 } else { 2.0 };
+                                    let cursor_local = state.editor_viewport_bounds.map(|(bx, by, _, _)| {
+                                        (f32::from(event.position.x) - bx, f32::from(event.position.y) - by)
+                                    });
+                                    state.adjust_active_tab_zoom_at(0.0, Some(next), cursor_local, false, cx);
+                                } else if zoom > 1.01 || target_zoom > 1.01 {
                                     state.start_image_pan(event.position, cx);
                                 }
                             });
@@ -220,7 +240,10 @@ pub fn render_zoom_viewer(
                         if let Some(step) = zoom_delta_from_scroll(event.delta) {
                             cx.stop_propagation();
                             _ = weak_scroll.update(cx, |state, cx| {
-                                state.adjust_active_tab_zoom(step, None, cx);
+                                let cursor_local = state.editor_viewport_bounds.map(|(bx, by, _, _)| {
+                                    (f32::from(event.position.x) - bx, f32::from(event.position.y) - by)
+                                });
+                                state.adjust_active_tab_zoom_at(step, None, cursor_local, true, cx);
                             });
                         }
                     })
@@ -284,7 +307,7 @@ pub fn render_zoom_viewer(
                                 .xsmall()
                                 .label("200%")
                                 .on_click(move |_, _, cx| {
-                                    let target = if zoom >= 1.95 { 1.0 } else { 2.0 };
+                                    let target = if target_zoom >= 1.95 { 1.0 } else { 2.0 };
                                     _ = weak_zoom_200.update(cx, |state, cx| {
                                         state.adjust_active_tab_zoom(0.0, Some(target), cx);
                                     });
