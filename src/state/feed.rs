@@ -49,6 +49,52 @@ pub fn append_unique_feed_items(
     added
 }
 
+pub fn remove_pin_from_feed_items(
+    feed_items: &mut Vec<FeedItemEntry>,
+    selected_idx: Option<usize>,
+    cache_offset: &mut usize,
+    pin_id: &str,
+) -> (usize, Option<usize>) {
+    let mut removed_before_cache_offset = 0usize;
+    let mut removed_positions = Vec::new();
+    let mut idx = 0usize;
+
+    feed_items.retain(|entry| {
+        let keep = entry.pin.id != pin_id;
+        if !keep {
+            removed_positions.push(idx);
+            if idx < *cache_offset {
+                removed_before_cache_offset += 1;
+            }
+        }
+        idx += 1;
+        keep
+    });
+
+    if removed_positions.is_empty() {
+        return (0, selected_idx);
+    }
+
+    *cache_offset = cache_offset.saturating_sub(removed_before_cache_offset);
+
+    let next_selected = if feed_items.is_empty() {
+        None
+    } else {
+        selected_idx.map(|sel| {
+            let removed_before_sel = removed_positions.iter().filter(|&&pos| pos < sel).count();
+            let sel_was_removed = removed_positions.contains(&sel);
+            let shifted = sel.saturating_sub(removed_before_sel);
+            if sel_was_removed {
+                shifted.min(feed_items.len() - 1)
+            } else {
+                shifted
+            }
+        })
+    };
+
+    (removed_positions.len(), next_selected)
+}
+
 pub async fn resolve_next_feed_pins<F, Fut>(
     cache: &AppCache,
     target_key: &str,

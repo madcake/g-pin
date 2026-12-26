@@ -570,6 +570,40 @@ impl AppCache {
         }
     }
 
+    pub fn remove_pin_from_feed(&self, board_id: &str, feed_type: &str, pin_id: &str) -> bool {
+        let mut existing = self.load_feed(board_id, feed_type);
+        let original_len = existing.len();
+        existing.retain(|p| p.id != pin_id);
+        if existing.len() == original_len {
+            return false;
+        }
+
+        let path = self.feed_path(board_id, feed_type);
+        let bucket = Self::feed_bucket(feed_type);
+        if existing.is_empty() {
+            self.clear_feed(board_id, feed_type);
+            return true;
+        }
+
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string(&existing) {
+            let tmp = path.with_extension("json.tmp");
+            if fs::write(&tmp, json).is_ok() {
+                if fs::rename(&tmp, &path).is_ok() {
+                    self.touch_cached_file(&path);
+                    self.enforce_feed_limits(bucket, Some(&path));
+                    return true;
+                }
+                let _ = fs::remove_file(&tmp);
+            } else {
+                let _ = fs::remove_file(&tmp);
+            }
+        }
+        false
+    }
+
     pub fn image_path_for_url(&self, url: &str) -> PathBuf {
         self.image_path_for_url_in(CacheBucket::General, url)
     }
