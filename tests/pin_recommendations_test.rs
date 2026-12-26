@@ -19,6 +19,7 @@ fn sample_pin(id: &str, title: &str, description: &str, board: &str) -> PinData 
         pin_url: format!("https://www.pinterest.com/pin/{id}/"),
         preview_url: format!("https://i.pinimg.com/474x/{id}.jpg"),
         orig_url: format!("https://i.pinimg.com/originals/{id}.jpg"),
+        orig_size: None,
         repin_count: 3,
     }
 }

@@ -2,6 +2,14 @@ use crate::models::PinData;
 use serde_json::Value;
 use std::collections::HashSet;
 
+pub fn parse_image_dimensions(img_val: &Value) -> Option<(u32, u32)> {
+    let width = img_val.get("width").and_then(Value::as_u64)?;
+    let height = img_val.get("height").and_then(Value::as_u64)?;
+    let w = u32::try_from(width).ok().filter(|&v| v > 0)?;
+    let h = u32::try_from(height).ok().filter(|&v| v > 0)?;
+    Some((w, h))
+}
+
 pub fn parse_pin_object(item: &Value, default_board: &str) -> Option<PinData> {
     let id = item["id"].as_str()?;
     let images = &item["images"];
@@ -15,11 +23,20 @@ pub fn parse_pin_object(item: &Value, default_board: &str) -> Option<PinData> {
         return None;
     }
 
-    let orig_url = images["orig"]["url"]
+    let orig_variant = if images["orig"]["url"].as_str().is_some() {
+        &images["orig"]
+    } else if images["736x"]["url"].as_str().is_some() {
+        &images["736x"]
+    } else if images["474x"]["url"].as_str().is_some() {
+        &images["474x"]
+    } else {
+        &images["236x"]
+    };
+    let orig_url = orig_variant["url"]
         .as_str()
-        .or_else(|| images["736x"]["url"].as_str())
         .unwrap_or(preview_url)
         .to_string();
+    let orig_size = parse_image_dimensions(orig_variant);
 
     let author = item["pinner"]["full_name"]
         .as_str()
@@ -52,6 +69,7 @@ pub fn parse_pin_object(item: &Value, default_board: &str) -> Option<PinData> {
         pin_url: format!("https://www.pinterest.com/pin/{}/", id),
         preview_url: preview_url.to_string(),
         orig_url,
+        orig_size,
         repin_count: item["repin_count"].as_u64().unwrap_or(0),
     })
 }

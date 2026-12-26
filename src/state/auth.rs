@@ -473,7 +473,7 @@ impl PinterestApp {
         let auth_gen = self.auth_generation;
         self.is_webview_login_open = true;
         self.auth_error = None;
-        self.status_text = "Открыто окно входа Pinterest...".into();
+        self.set_status("Открыто окно входа Pinterest...");
         cx.notify();
 
         let main_window = window.window_handle();
@@ -541,11 +541,12 @@ impl PinterestApp {
                             }
                             state.is_webview_login_open = false;
                             state.webview_auth_session = None;
-                            state.status_text = if state.is_authenticated {
-                                "Смена аккаунта через браузер отменена.".into()
+                            let msg = if state.is_authenticated {
+                                "Смена аккаунта через браузер отменена."
                             } else {
-                                "Вход через браузер отменён. Нажмите кнопку входа или используйте Cookie / cURL.".into()
+                                "Вход через браузер отменён. Нажмите кнопку входа или используйте Cookie / cURL."
                             };
+                            state.set_status(msg);
                             cx.notify();
                         });
                     }
@@ -559,7 +560,7 @@ impl PinterestApp {
                             state.is_editing_auth = true;
                             state.show_manual_auth = true;
                             state.auth_error = Some(msg.clone());
-                            state.status_text = msg;
+                            state.set_error_status(msg);
                             cx.notify();
                         });
                     }
@@ -585,7 +586,7 @@ impl PinterestApp {
         ) else {
             let msg = "Ошибка инициализации HTTP-клиента.".to_string();
             self.auth_error = Some(msg.clone());
-            self.status_text = msg;
+            self.set_error_status(msg);
             self.is_editing_auth = true;
             self.show_manual_auth = true;
             return;
@@ -601,12 +602,12 @@ impl PinterestApp {
         self.is_editing_auth = false;
         self.show_manual_auth = false;
         self.auth_error = None;
-        self.status_text = format!(
+        self.set_status(format!(
             "Вход выполнен (@{}). Досок: {}{}",
             verified_username,
             boards.len(),
             save_warning.as_deref().unwrap_or("")
-        );
+        ));
 
         self.username_input
             .update(cx, |s, cx| s.set_value(verified_username, window, cx));
@@ -673,7 +674,7 @@ impl PinterestApp {
                 Ok(creds) => creds,
                 Err(msg) => {
                     self.auth_error = Some(msg.clone());
-                    self.status_text = msg;
+                    self.set_error_status(msg);
                     self.is_editing_auth = true;
                     self.show_manual_auth = true;
                     cx.notify();
@@ -692,7 +693,7 @@ impl PinterestApp {
         ) else {
             let msg = "Ошибка инициализации HTTP-клиента.".to_string();
             self.auth_error = Some(msg.clone());
-            self.status_text = msg;
+            self.set_error_status(msg);
             self.is_editing_auth = true;
             self.show_manual_auth = true;
             cx.notify();
@@ -703,7 +704,7 @@ impl PinterestApp {
         let auth_gen = self.auth_generation;
         self.is_logging_in = true;
         self.auth_error = None;
-        self.status_text = "Проверка сессии в API и загрузка досок...".into();
+        self.set_status("Проверка сессии в API и загрузка досок...");
         cx.notify();
 
         let rt = self.rt.clone();
@@ -737,14 +738,14 @@ impl PinterestApp {
                         state.is_editing_auth = true;
                         state.show_manual_auth = true;
                         state.auth_error = Some(msg.clone());
-                        state.status_text = msg;
+                        state.set_error_status(msg);
                     }
                     Err(e) => {
                         let msg = format!("Сбой задачи авторизации: {}", e);
                         state.is_editing_auth = true;
                         state.show_manual_auth = true;
                         state.auth_error = Some(msg.clone());
-                        state.status_text = msg;
+                        state.set_error_status(msg);
                     }
                 }
                 cx.notify();
@@ -791,7 +792,6 @@ impl PinterestApp {
         self.active_search_query = None;
         self.repin_feedback = None;
         self.delete_feedback = None;
-        self.confirm_delete_pin_id = None;
 
         self.repin_board_select =
             cx.new(|cx| SelectState::new(Vec::new(), None, window, cx).searchable(true));
@@ -804,7 +804,7 @@ impl PinterestApp {
             cx.notify();
         });
 
-        self.status_text = "Вы вышли из аккаунта. Войдите через Pinterest или вставьте Cookie.".into();
+        self.set_status("Вы вышли из аккаунта. Войдите через Pinterest или вставьте Cookie.");
         self.persist_state();
         cx.notify();
     }

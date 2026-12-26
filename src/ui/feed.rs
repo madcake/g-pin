@@ -1,4 +1,4 @@
-use crate::models::{BoardSelectionTarget, FeedType};
+use crate::models::FeedType;
 use crate::state::PinterestApp;
 use crate::ui::add_pin_modal::render_add_pin_modal;
 use crate::ui::dock_panels::FEED_PANEL_MIN_WIDTH;
@@ -44,17 +44,6 @@ pub fn render_feed_column(
     app_entity: &Entity<PinterestApp>,
     cx: &App,
 ) -> impl IntoElement {
-    let selected_board_name = app
-        .selected_target
-        .as_ref()
-        .map(BoardSelectionTarget::display_name)
-        .or_else(|| app.selected_board().map(|b| b.name));
-    let header_title = feed_header_title(
-        app.feed_type,
-        app.active_search_query.as_deref(),
-        selected_board_name.as_deref(),
-    );
-
     let is_search_mode = app.feed_type == FeedType::Search;
     let mode_label = match app.feed_type {
         FeedType::Search | FeedType::SectionPins => "К доске",
@@ -85,25 +74,6 @@ pub fn render_feed_column(
                 .bg(cx.theme().secondary)
                 .border_b_1()
                 .border_color(cx.theme().border)
-                .child(
-                    div()
-                        .h_flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::BOLD)
-                                .overflow_hidden()
-                                .child(header_title),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(app.status_text.clone()),
-                        ),
-                )
                 .child(
                     div()
                         .h_flex()

@@ -34,6 +34,7 @@ fn sample_pin(id: &str, preview_url: &str, orig_url: &str) -> PinData {
         pin_url: format!("https://www.pinterest.com/pin/{id}/"),
         preview_url: preview_url.into(),
         orig_url: orig_url.into(),
+        orig_size: None,
         repin_count: 1,
     }
 }

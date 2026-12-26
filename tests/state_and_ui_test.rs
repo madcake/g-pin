@@ -13,8 +13,9 @@ use gpin::state::feed::{
     remove_pin_from_feed_items, resolve_next_feed_pins, search_cache_board_key, FeedBatchCursor,
 };
 use gpin::state::mutations::{
-    format_delete_pin_result, format_repin_result, should_refresh_feed_after_repin,
-    validate_delete_pin_target, validate_new_pin_image_url, validate_repin_target,
+    format_delete_pin_dialog_copy, format_delete_pin_result, format_repin_result,
+    should_refresh_feed_after_repin, validate_delete_pin_target, validate_new_pin_image_url,
+    validate_repin_target,
 };
 use gpin::state::tabs::{
     append_unique_recommendations, compute_clamped_pan, compute_focal_pan_after_zoom,
@@ -25,8 +26,11 @@ use gpin::ui::boards_list::BoardsListDelegate;
 use gpin::ui::feed::{feed_header_title, feed_mode_label, toggle_feed_type};
 use gpin::ui::feed_delegate::FeedItemEntry;
 use gpin::ui::recs_grid::recs_source_label;
+use gpin::ui::status_bar::format_status_bar_shown_label;
 use gpin::ui::zoom_viewer::{
-    detail_image_status_label, resolve_detail_image, zoom_delta_from_scroll, DetailImageStatus,
+    detail_image_status_label, detail_image_status_with_resolution,
+    format_original_resolution_label, resolve_detail_image, zoom_delta_from_scroll,
+    DetailImageStatus,
 };
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -42,6 +46,7 @@ fn sample_pin(id: &str) -> PinData {
         pin_url: format!("https://www.pinterest.com/pin/{id}/"),
         preview_url: format!("https://i.pinimg.com/474x/{id}.jpg"),
         orig_url: format!("https://i.pinimg.com/originals/{id}.jpg"),
+        orig_size: None,
         repin_count: 1,
     }
 }
@@ -394,6 +399,23 @@ fn auth_and_new_pin_validation_and_ui_labels_work() {
         recs_source_label(&PinRecsSource::SearchFallback("posters".into())),
         "поиск по метаданным"
     );
+
+    assert_eq!(
+        format_status_bar_shown_label(0, false, false),
+        "Не авторизован"
+    );
+    assert_eq!(
+        format_status_bar_shown_label(0, true, true),
+        "Загрузка ленты..."
+    );
+    assert_eq!(
+        format_status_bar_shown_label(25, true, false),
+        "Показано: 25"
+    );
+    assert_eq!(
+        format_status_bar_shown_label(25, true, true),
+        "Показано: 25"
+    );
 }
 
 #[test]
@@ -490,6 +512,15 @@ fn delete_pin_validation_and_feedback_formatting_work() {
     assert!(err_fb.is_error);
     assert_eq!(err_fb.pin_id, "p1");
     assert!(err_fb.message.contains("403"));
+
+    let (dlg_title, dlg_desc) = format_delete_pin_dialog_copy(Some("Minimal Chair"), "Architecture");
+    assert_eq!(dlg_title, "Удалить пин с доски?");
+    assert!(dlg_desc.contains("Minimal Chair"));
+    assert!(dlg_desc.contains("Architecture"));
+
+    let (_, dlg_desc_empty) = format_delete_pin_dialog_copy(Some("   "), "Architecture");
+    assert!(dlg_desc_empty.contains("выбранный пин"));
+    assert!(dlg_desc_empty.contains("Architecture"));
 }
 
 #[test]
@@ -589,6 +620,26 @@ fn detail_image_keeps_preview_until_original_is_decoded_without_flicker() {
     assert_eq!(failed.image, Some("preview"));
     assert_eq!(failed.status, DetailImageStatus::Preview);
     assert_eq!(detail_image_status_label(failed.status, false), "Превью");
+
+    // 5. Форматирование разрешения оригинала для панели статуса
+    assert_eq!(format_original_resolution_label(None), None);
+    assert_eq!(format_original_resolution_label(Some((0, 100))), None);
+    assert_eq!(
+        format_original_resolution_label(Some((1920, 1080))).as_deref(),
+        Some("1920 × 1080 px")
+    );
+    assert_eq!(
+        detail_image_status_with_resolution(DetailImageStatus::Original, false, Some((1920, 1080))),
+        "Оригинал (1920 × 1080 px)"
+    );
+    assert_eq!(
+        detail_image_status_with_resolution(DetailImageStatus::LoadingOriginal, false, Some((1920, 1080))),
+        "Загрузка оригинала... · 1920 × 1080 px"
+    );
+    assert_eq!(
+        detail_image_status_with_resolution(DetailImageStatus::Original, true, Some((1920, 1080))),
+        "Колёсико — масштаб, зажмите ЛКМ для перетаскивания · 1920 × 1080 px"
+    );
 }
 
 #[test]

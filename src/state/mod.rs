@@ -112,8 +112,10 @@ pub struct PinterestApp {
     _dock_min_size_observer: Subscription,
     last_saved_dock_state: Option<gpui_kit::component::dock::DockAreaState>,
 
-    // Левая панель: Лента пинов и поиск
+    // Статус-бар и лента пинов
     pub status_text: String,
+    pub status_is_error: bool,
+    pub preserve_status_on_feed_load: bool,
     pub feed_type: FeedType,
     pub board_feed_type: FeedType,
     pub search_input: Entity<InputState>,
@@ -138,7 +140,6 @@ pub struct PinterestApp {
     pub repinning_pin_id: Option<String>,
     pub repin_feedback: Option<RepinFeedback>,
     pub deleting_pin_id: Option<String>,
-    pub confirm_delete_pin_id: Option<String>,
     pub delete_feedback: Option<DeletePinFeedback>,
     pub open_tabs: Vec<OpenPinTab>,
     pub active_tab_idx: Option<usize>,
@@ -302,6 +303,8 @@ impl PinterestApp {
             boards_list,
             _boards_list_subscription: boards_list_subscription,
             status_text: "Войдите через Pinterest или вставьте Cookie / cURL".into(),
+            status_is_error: false,
+            preserve_status_on_feed_load: false,
             feed_type: FeedType::BoardPins,
             board_feed_type: FeedType::BoardPins,
             search_input,
@@ -324,7 +327,6 @@ impl PinterestApp {
             repinning_pin_id: None,
             repin_feedback: None,
             deleting_pin_id: None,
-            confirm_delete_pin_id: None,
             delete_feedback: None,
             open_tabs: Vec::new(),
             active_tab_idx: None,
@@ -349,6 +351,24 @@ impl PinterestApp {
         }
 
         app
+    }
+
+    pub fn set_status(&mut self, text: impl Into<String>) {
+        self.status_text = text.into();
+        self.status_is_error = false;
+        self.preserve_status_on_feed_load = false;
+    }
+
+    pub fn set_sticky_status(&mut self, text: impl Into<String>) {
+        self.status_text = text.into();
+        self.status_is_error = false;
+        self.preserve_status_on_feed_load = true;
+    }
+
+    pub fn set_error_status(&mut self, text: impl Into<String>) {
+        self.status_text = text.into();
+        self.status_is_error = true;
+        self.preserve_status_on_feed_load = false;
     }
 
     pub fn persist_state(&self) {

@@ -1,7 +1,23 @@
 use super::{DeletePinFeedback, PinterestApp, RepinFeedback};
 use crate::models::{Board, FeedType};
 use crate::state::feed::remove_pin_from_feed_items;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::*;
+
+pub fn format_delete_pin_dialog_copy(
+    pin_title: Option<&str>,
+    board_name: &str,
+) -> (String, String) {
+    let clean_title = pin_title.map(str::trim).filter(|t| !t.is_empty());
+    let description = match clean_title {
+        Some(title) => {
+            format!("Удалить пин «{title}» с доски «{board_name}»? Это действие нельзя отменить.")
+        }
+        None => format!("Удалить выбранный пин с доски «{board_name}»? Это действие нельзя отменить."),
+    };
+    ("Удалить пин с доски?".to_string(), description)
+}
 
 pub fn validate_new_pin_image_url(image_url: &str) -> std::result::Result<String, &'static str> {
     let trimmed = image_url.trim();
@@ -105,7 +121,7 @@ impl PinterestApp {
         ) {
             Ok(board) => board,
             Err(msg) => {
-                self.status_text = msg.into();
+                self.set_error_status(msg);
                 self.repin_feedback = Some(RepinFeedback {
                     pin_id,
                     is_error: true,
@@ -127,7 +143,7 @@ impl PinterestApp {
 
         self.repinning_pin_id = Some(pin_id.clone());
         self.repin_feedback = None;
-        self.status_text = format!("Сохранение в «{}»...", board_name);
+        self.set_status(format!("Сохранение в «{}»...", board_name));
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -148,7 +164,19 @@ impl PinterestApp {
 
             let _ = this.update(cx, |s, cx| {
                 s.repinning_pin_id = None;
-                s.status_text = feedback.message.clone();
+                let will_refresh = should_refresh_feed_after_repin(
+                    outcome.is_ok(),
+                    s.selected_board_id.as_deref(),
+                    s.feed_type,
+                    &board_id,
+                );
+                if feedback.is_error {
+                    s.set_error_status(feedback.message.clone());
+                } else if will_refresh {
+                    s.set_sticky_status(feedback.message.clone());
+                } else {
+                    s.set_status(feedback.message.clone());
+                }
                 s.repin_feedback = Some(feedback);
                 if outcome.is_ok() {
                     if let Some(tab) = s.open_tabs.iter_mut().find(|t| t.pin.id == pin_id) {
@@ -165,13 +193,8 @@ impl PinterestApp {
                         }
                     }
                 }
-                if should_refresh_feed_after_repin(
-                    outcome.is_ok(),
-                    s.selected_board_id.as_deref(),
-                    s.feed_type,
-                    &board_id,
-                ) {
-                    s.start_new_feed(true, cx);
+                if will_refresh {
+                    s.start_new_feed_preserving_status(true, cx);
                 }
                 cx.notify();
             });
@@ -179,18 +202,68 @@ impl PinterestApp {
         .detach();
     }
 
-    pub fn request_delete_pin_confirmation(&mut self, pin_id: String, cx: &mut Context<Self>) {
+    pub fn request_delete_pin_confirmation(
+        &mut self,
+        pin_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.deleting_pin_id.is_some() {
             return;
         }
-        self.delete_feedback = None;
-        self.confirm_delete_pin_id = Some(pin_id);
-        cx.notify();
-    }
+        let is_board_pin = self
+            .open_tabs
+            .iter()
+            .find(|t| t.pin.id == pin_id)
+            .map(|t| t.is_board_pin)
+            .unwrap_or(false);
+        let board = match validate_delete_pin_target(
+            self.client.is_some(),
+            is_board_pin,
+            self.selected_own_board(),
+            &pin_id,
+        ) {
+            Ok(board) => board,
+            Err(msg) => {
+                self.set_error_status(msg);
+                self.delete_feedback = Some(DeletePinFeedback {
+                    pin_id,
+                    is_error: true,
+                    message: msg.into(),
+                });
+                cx.notify();
+                return;
+            }
+        };
 
-    pub fn cancel_delete_pin(&mut self, cx: &mut Context<Self>) {
-        self.confirm_delete_pin_id = None;
-        cx.notify();
+        let pin_title = self
+            .open_tabs
+            .iter()
+            .find(|t| t.pin.id == pin_id)
+            .map(|t| t.pin.display_title(false));
+        let (title, description) = format_delete_pin_dialog_copy(pin_title.as_deref(), &board.name);
+
+        self.delete_feedback = None;
+        let weak_app = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let weak_ok = weak_app.clone();
+            let pin_id_ok = pin_id.clone();
+            alert
+                .confirm()
+                .centered()
+                .title(title.clone())
+                .description(description.clone())
+                .ok_text("Удалить")
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text("Отмена")
+                .on_ok(move |_, _, cx| {
+                    let pin_id = pin_id_ok.clone();
+                    _ = weak_ok.update(cx, |state, cx| {
+                        state.delete_pin_from_board(pin_id.clone(), cx);
+                    });
+                    true
+                })
+        });
     }
 
     pub fn delete_pin_from_board(&mut self, pin_id: String, cx: &mut Context<Self>) {
@@ -213,8 +286,7 @@ impl PinterestApp {
         ) {
             Ok(board) => board,
             Err(msg) => {
-                self.confirm_delete_pin_id = None;
-                self.status_text = msg.into();
+                self.set_error_status(msg);
                 self.delete_feedback = Some(DeletePinFeedback {
                     pin_id,
                     is_error: true,
@@ -235,10 +307,9 @@ impl PinterestApp {
         let rt = self.rt.clone();
         let cache = self.cache.clone();
 
-        self.confirm_delete_pin_id = None;
         self.deleting_pin_id = Some(pin_id.clone());
         self.delete_feedback = None;
-        self.status_text = format!("Удаление с «{}»...", board_name);
+        self.set_status(format!("Удаление с «{}»...", board_name));
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -266,15 +337,19 @@ impl PinterestApp {
 
             let _ = this.update(cx, |s, cx| {
                 s.deleting_pin_id = None;
-                s.status_text = feedback.message.clone();
                 if outcome.is_ok() {
                     s.delete_feedback = None;
+                    let will_top_up = s.selected_board_id.as_deref() == Some(board_id.as_str())
+                        && matches!(s.feed_type, FeedType::BoardPins | FeedType::SectionPins);
+                    if will_top_up {
+                        s.set_sticky_status(feedback.message.clone());
+                    } else {
+                        s.set_status(feedback.message.clone());
+                    }
                     while let Some(pos) = s.open_tabs.iter().position(|t| t.pin.id == pin_id) {
                         s.close_tab(pos, cx);
                     }
-                    if s.selected_board_id.as_deref() == Some(board_id.as_str())
-                        && matches!(s.feed_type, FeedType::BoardPins | FeedType::SectionPins)
-                    {
+                    if will_top_up {
                         let (_, next_selected) = remove_pin_from_feed_items(
                             &mut s.feed_items,
                             s.selected_feed_idx,
@@ -287,6 +362,7 @@ impl PinterestApp {
                         }
                     }
                 } else {
+                    s.set_error_status(feedback.message.clone());
                     s.delete_feedback = Some(feedback);
                 }
                 cx.notify();
@@ -300,7 +376,7 @@ impl PinterestApp {
             return;
         }
         let (Some(client), Some(board)) = (self.client.clone(), self.selected_own_board()) else {
-            self.status_text = "Сначала войдите и выберите свою доску.".into();
+            self.set_error_status("Сначала войдите и выберите свою доску.");
             cx.notify();
             return;
         };
@@ -313,14 +389,14 @@ impl PinterestApp {
         let image_url = match validate_new_pin_image_url(&raw_image_url) {
             Ok(url) => url,
             Err(msg) => {
-                self.status_text = msg.into();
+                self.set_error_status(msg);
                 cx.notify();
                 return;
             }
         };
 
         self.add_form.is_submitting = true;
-        self.status_text = format!("Публикация пина в «{}»...", board.name);
+        self.set_status(format!("Публикация пина в «{}»...", board.name));
         cx.notify();
 
         let rt = self.rt.clone();
@@ -348,11 +424,11 @@ impl PinterestApp {
                         state.add_form.description.update(cx, |f, cx| f.set_value("", window, cx));
                         state.add_form.link.update(cx, |f, cx| f.set_value("", window, cx));
                         cache.clear_feed(&board_id, "pins");
-                        state.status_text = format!("Пин добавлен в «{}»!", board_name);
-                        state.start_new_feed(true, cx);
+                        state.set_sticky_status(format!("Пин добавлен в «{}»!", board_name));
+                        state.start_new_feed_preserving_status(true, cx);
                     }
-                    Ok(Err(e)) => state.status_text = format!("Ошибка публикации: {}", e),
-                    Err(e) => state.status_text = format!("Сбой задачи: {}", e),
+                    Ok(Err(e)) => state.set_error_status(format!("Ошибка публикации: {}", e)),
+                    Err(e) => state.set_error_status(format!("Сбой задачи: {}", e)),
                 }
                 cx.notify();
             });

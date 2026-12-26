@@ -266,10 +266,14 @@ impl PinterestApp {
                         });
                     }
                     Ok(Err(e)) => {
-                        state.following_error = Some(format!("Ошибка загрузки подписок: {}", e));
+                        let msg = format!("Ошибка загрузки подписок: {}", e);
+                        state.following_error = Some(msg.clone());
+                        state.set_error_status(msg);
                     }
                     Err(e) => {
-                        state.following_error = Some(format!("Сбой задачи: {}", e));
+                        let msg = format!("Сбой задачи: {}", e);
+                        state.following_error = Some(msg.clone());
+                        state.set_error_status(msg);
                     }
                 }
                 cx.notify();
@@ -382,7 +386,7 @@ impl PinterestApp {
                     cx.notify();
                 });
                 if let Ok(Err(e)) = res {
-                    state.status_text = format!("Не удалось загрузить доски @{}: {}", username, e);
+                    state.set_error_status(format!("Не удалось загрузить доски @{}: {}", username, e));
                 }
                 cx.notify();
             });
@@ -423,7 +427,7 @@ impl PinterestApp {
                     cx.notify();
                 });
                 if let Ok(Err(e)) = res {
-                    state.status_text = format!("Ошибка загрузки поддосок: {}", e);
+                    state.set_error_status(format!("Ошибка загрузки поддосок: {}", e));
                 }
                 cx.notify();
             });
@@ -508,13 +512,13 @@ impl PinterestApp {
         let query = match normalize_search_query(&raw_query) {
             Ok(q) => q,
             Err(msg) => {
-                self.status_text = msg.into();
+                self.set_error_status(msg);
                 cx.notify();
                 return;
             }
         };
         if self.client.is_none() {
-            self.status_text = "Сначала войдите в аккаунт Pinterest.".into();
+            self.set_error_status("Сначала войдите в аккаунт Pinterest.");
             cx.notify();
             return;
         }
@@ -545,7 +549,7 @@ impl PinterestApp {
                 self.cache_offset = 0;
                 self.feed_cache_exhausted = false;
                 self.has_more = false;
-                self.status_text = "Поиск сброшен".into();
+                self.set_status("Поиск сброшен");
                 cx.notify();
             }
         } else {
@@ -589,6 +593,20 @@ impl PinterestApp {
     }
 
     pub fn start_new_feed(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
+        self.preserve_status_on_feed_load = false;
+        self.start_new_feed_inner(force_refresh, cx);
+    }
+
+    pub fn start_new_feed_preserving_status(
+        &mut self,
+        force_refresh: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.preserve_status_on_feed_load = true;
+        self.start_new_feed_inner(force_refresh, cx);
+    }
+
+    fn start_new_feed_inner(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
         let cache_board_id = match self.feed_type {
             FeedType::Search => {
                 let Some(query) = self
@@ -597,7 +615,7 @@ impl PinterestApp {
                     .map(str::trim)
                     .filter(|q| !q.is_empty())
                 else {
-                    self.status_text = "Введите ключевые слова для поиска пинов.".into();
+                    self.set_error_status("Введите ключевые слова для поиска пинов.");
                     cx.notify();
                     return;
                 };
@@ -610,14 +628,14 @@ impl PinterestApp {
                     self.feed_type = FeedType::BoardPins;
                     board.id
                 } else {
-                    self.status_text = "Выберите доску или поддоску в левой колонке.".into();
+                    self.set_error_status("Выберите доску или поддоску в левой колонке.");
                     cx.notify();
                     return;
                 }
             }
             FeedType::BoardPins | FeedType::Recommendations => {
                 let Some(board) = self.selected_board() else {
-                    self.status_text = "Выберите доску в левой колонке.".into();
+                    self.set_error_status("Выберите доску в левой колонке.");
                     cx.notify();
                     return;
                 };
@@ -689,7 +707,10 @@ impl PinterestApp {
         };
 
         self.is_loading_feed = true;
-        self.status_text = format!("Загрузка: {}...", target_label);
+        let load_label = target_label.clone();
+        if !self.preserve_status_on_feed_load {
+            self.set_status(format!("Загрузка: {}...", target_label));
+        }
         cx.notify();
 
         let feed_generation = self.feed_generation;
@@ -781,6 +802,7 @@ impl PinterestApp {
                     return;
                 }
                 state.is_loading_feed = false;
+                let keep_sticky = std::mem::replace(&mut state.preserve_status_on_feed_load, false);
                 match task_res {
                     Ok(Ok((items, next_cursor, has_more))) => {
                         append_unique_feed_items(&mut state.feed_items, items);
@@ -788,15 +810,22 @@ impl PinterestApp {
                         state.cache_offset = next_cursor.cache_offset;
                         state.feed_cache_exhausted = next_cursor.cache_exhausted;
                         state.has_more = has_more;
-                        state.status_text = format!("Показано: {}", state.feed_items.len());
+                        if !keep_sticky {
+                            let msg = if state.feed_items.is_empty() && !has_more {
+                                format!("Пинов не найдено: {}", load_label)
+                            } else {
+                                format!("Готово: {}", load_label)
+                            };
+                            state.set_status(msg);
+                        }
                     }
                     Ok(Err(e)) => {
                         state.has_more = false;
-                        state.status_text = format!("Ошибка: {}", e);
+                        state.set_error_status(format!("Ошибка: {}", e));
                     }
                     Err(e) => {
                         state.has_more = false;
-                        state.status_text = format!("Ошибка потока: {}", e);
+                        state.set_error_status(format!("Ошибка потока: {}", e));
                     }
                 }
                 cx.notify();

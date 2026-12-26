@@ -87,6 +87,8 @@ pub struct PinData {
     pub pin_url: String,
     pub preview_url: String,
     pub orig_url: String,
+    #[serde(default)]
+    pub orig_size: Option<(u32, u32)>,
     pub repin_count: u64,
 }
 
@@ -154,6 +156,7 @@ pub struct OpenPinTab {
     pub preview_path: Option<PathBuf>,
     pub orig_path: Option<PathBuf>,
     pub image_size: Option<(u32, u32)>,
+    pub orig_image_size: Option<(u32, u32)>,
     pub is_loading_orig: bool,
     pub zoom: f32,
     pub target_zoom: f32,

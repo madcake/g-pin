@@ -490,10 +490,15 @@ impl PinterestApp {
                     None
                 }
             });
-            let image_size = orig_path
-                .as_ref()
-                .or(preview_path.as_ref())
-                .and_then(|p| image::image_dimensions(p).ok());
+            let orig_dims = orig_path
+                .as_deref()
+                .and_then(|p| image::image_dimensions(p).ok())
+                .or(pin.orig_size);
+            let image_size = orig_dims.or_else(|| {
+                preview_path
+                    .as_deref()
+                    .and_then(|p| image::image_dimensions(p).ok())
+            });
             let recs_grid_state = cx.new(|cx| {
                 GridLayoutState::new(cx)
                     .cols(RECS_GRID_COLS)
@@ -508,6 +513,7 @@ impl PinterestApp {
                 preview_path,
                 orig_path,
                 image_size,
+                orig_image_size: orig_dims,
                 is_loading_orig: false,
                 zoom: 1.0,
                 target_zoom: 1.0,
@@ -577,8 +583,9 @@ impl PinterestApp {
                     if let Some(t) = state.open_tabs.iter_mut().find(|t| t.pin.id == pin_id_orig) {
                         if let Some((path, dims)) = orig_res {
                             t.orig_path = Some(path);
-                            if dims.is_some() {
-                                t.image_size = dims;
+                            if let Some(dims) = dims {
+                                t.image_size = Some(dims);
+                                t.orig_image_size = Some(dims);
                             }
                         }
                         t.is_loading_orig = false;
@@ -685,6 +692,7 @@ impl PinterestApp {
             preview_path: src.preview_path.clone(),
             orig_path: src.orig_path.clone(),
             image_size: src.image_size,
+            orig_image_size: src.orig_image_size,
             is_loading_orig: src.is_loading_orig,
             zoom: 1.0,
             target_zoom: 1.0,
@@ -819,10 +827,15 @@ impl PinterestApp {
             }
         });
         let needs_orig_download = initial_orig_path.is_none();
-        let initial_size = initial_orig_path
-            .as_ref()
-            .or(preview_path.as_ref())
-            .and_then(|p| image::image_dimensions(p).ok());
+        let orig_dims = initial_orig_path
+            .as_deref()
+            .and_then(|p| image::image_dimensions(p).ok())
+            .or(pin.orig_size);
+        let initial_size = orig_dims.or_else(|| {
+            preview_path
+                .as_deref()
+                .and_then(|p| image::image_dimensions(p).ok())
+        });
         let recs_grid_state = cx.new(|cx| {
             GridLayoutState::new(cx)
                 .cols(RECS_GRID_COLS)
@@ -839,6 +852,7 @@ impl PinterestApp {
                     preview_path,
                     orig_path: initial_orig_path,
                     image_size: initial_size,
+                    orig_image_size: orig_dims,
                     is_loading_orig: needs_orig_download,
                     zoom: 1.0,
                     target_zoom: 1.0,
@@ -867,6 +881,7 @@ impl PinterestApp {
                     preview_path,
                     orig_path: initial_orig_path,
                     image_size: initial_size,
+                    orig_image_size: orig_dims,
                     is_loading_orig: needs_orig_download,
                     zoom: 1.0,
                     target_zoom: 1.0,
@@ -925,8 +940,9 @@ impl PinterestApp {
                     if let Some(t) = state.open_tabs.get_mut(tab_idx).filter(|t| t.pin.id == pin_id_orig) {
                         if let Some((path, dims)) = orig_res {
                             t.orig_path = Some(path);
-                            if dims.is_some() {
-                                t.image_size = dims;
+                            if let Some(dims) = dims {
+                                t.image_size = Some(dims);
+                                t.orig_image_size = Some(dims);
                             }
                         }
                         t.is_loading_orig = false;
@@ -934,8 +950,9 @@ impl PinterestApp {
                         for t in state.open_tabs.iter_mut().filter(|t| t.pin.id == pin_id_orig) {
                             if let Some((ref path, dims)) = orig_res {
                                 t.orig_path = Some(path.clone());
-                                if dims.is_some() {
-                                    t.image_size = dims;
+                                if let Some(dims) = dims {
+                                    t.image_size = Some(dims);
+                                    t.orig_image_size = Some(dims);
                                 }
                             }
                             t.is_loading_orig = false;
@@ -1317,7 +1334,7 @@ impl PinterestApp {
     ) {
         let Some(src_path) = src else {
             if let Some(msg) = pin_save_status_message(&Ok(SavePinOutcome::MissingSource)) {
-                self.status_text = msg;
+                self.set_error_status(msg);
                 cx.notify();
             }
             return;
@@ -1344,6 +1361,7 @@ impl PinterestApp {
                 Ok(SavePinOutcome::Saved(dest)) => dest.parent().map(Path::to_path_buf),
                 _ => None,
             };
+            let is_save_err = res.is_err();
             let msg = pin_save_status_message(&res);
 
             if saved_dir.is_some() || msg.is_some() {
@@ -1355,7 +1373,11 @@ impl PinterestApp {
                         }
                     }
                     if let Some(status) = msg {
-                        state.status_text = status;
+                        if is_save_err {
+                            state.set_error_status(status);
+                        } else {
+                            state.set_status(status);
+                        }
                     }
                     cx.notify();
                 });

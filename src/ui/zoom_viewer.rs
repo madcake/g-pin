@@ -54,6 +54,27 @@ pub fn detail_image_status_label(status: DetailImageStatus, is_zoomed: bool) -> 
     }
 }
 
+pub fn format_original_resolution_label(orig_size: Option<(u32, u32)>) -> Option<String> {
+    orig_size
+        .filter(|&(w, h)| w > 0 && h > 0)
+        .map(|(w, h)| format!("{w} × {h} px"))
+}
+
+pub fn detail_image_status_with_resolution(
+    status: DetailImageStatus,
+    is_zoomed: bool,
+    orig_size: Option<(u32, u32)>,
+) -> String {
+    let base = detail_image_status_label(status, is_zoomed);
+    match format_original_resolution_label(orig_size) {
+        Some(res) => match status {
+            DetailImageStatus::Original if !is_zoomed => format!("Оригинал ({res})"),
+            _ => format!("{base} · {res}"),
+        },
+        None => base.to_string(),
+    }
+}
+
 pub fn zoom_delta_from_scroll(delta: ScrollDelta) -> Option<f32> {
     let step = match delta {
         ScrollDelta::Pixels(p) => {
@@ -113,7 +134,12 @@ pub fn render_zoom_viewer(
     let target_width = px(editor_base_image_width(viewport_w) * zoom);
     let zoom_percent = format!("{}%", (target_zoom * 100.0).round() as i32);
     let detail_img_id = SharedString::from(format!("detail-pin-img-{}", tab.pin.id));
-    let status_label = detail_image_status_label(resolved.status, is_zoomed || target_zoom > 1.01);
+    let orig_resolution = tab.orig_image_size.or(tab.pin.orig_size);
+    let status_label = detail_image_status_with_resolution(
+        resolved.status,
+        is_zoomed || target_zoom > 1.01,
+        orig_resolution,
+    );
 
     let weak_measure = app_entity.downgrade();
     let weak_down = app_entity.downgrade();

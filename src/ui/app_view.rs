@@ -1,4 +1,5 @@
 use crate::state::*;
+use crate::ui::status_bar::render_app_status_bar;
 use gpui_kit::component::*;
 use gpui_kit::*;
 
@@ -47,8 +48,17 @@ impl Render for PinterestApp {
                 }
             }))
             .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
+            .v_flex()
             .size_full()
             .bg(cx.theme().background)
-            .child(self.dock_area.clone())
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(self.dock_area.clone()),
+            )
+            .child(render_app_status_bar(self, cx))
     }
 }

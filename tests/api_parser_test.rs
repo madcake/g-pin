@@ -1,8 +1,27 @@
 use gpin::api::parser::{
-    dedupe_related_pins, parse_pin_list, parse_pin_object, parse_related_pins_data,
+    dedupe_related_pins, parse_image_dimensions, parse_pin_list, parse_pin_object,
+    parse_related_pins_data,
 };
 use gpin::models::PinData;
 use serde_json::json;
+
+#[test]
+fn parse_image_dimensions_validates_positive_values() {
+    assert_eq!(
+        parse_image_dimensions(&json!({ "width": 1920, "height": 1080 })),
+        Some((1920, 1080))
+    );
+    assert_eq!(
+        parse_image_dimensions(&json!({ "width": 0, "height": 1080 })),
+        None
+    );
+    assert_eq!(
+        parse_image_dimensions(&json!({ "width": 1920, "height": 0 })),
+        None
+    );
+    assert_eq!(parse_image_dimensions(&json!({ "width": 1920 })), None);
+    assert_eq!(parse_image_dimensions(&json!("invalid")), None);
+}
 
 #[test]
 fn parse_pin_object_handles_fallbacks_and_rejects_invalid_items() {
@@ -20,8 +39,8 @@ fn parse_pin_object_handles_fallbacks_and_rejects_invalid_items() {
             "repin_count": 42,
             "pinner": { "username": "alice_u" },
             "images": {
-                "236x": { "url": "https://i.pinimg.com/236x/123.jpg" },
-                "736x": { "url": "https://i.pinimg.com/736x/123.jpg" }
+                "236x": { "url": "https://i.pinimg.com/236x/123.jpg", "width": 236, "height": 354 },
+                "736x": { "url": "https://i.pinimg.com/736x/123.jpg", "width": 736, "height": 1104 }
             }
         }),
         "Default Board",
@@ -36,13 +55,14 @@ fn parse_pin_object_handles_fallbacks_and_rejects_invalid_items() {
     assert_eq!(p.link, "https://example.com/item");
     assert_eq!(p.preview_url, "https://i.pinimg.com/736x/123.jpg");
     assert_eq!(p.orig_url, "https://i.pinimg.com/736x/123.jpg");
+    assert_eq!(p.orig_size, Some((736, 1104)));
     assert_eq!(p.repin_count, 42);
 
     let p_orig_only = parse_pin_object(
         &json!({
             "id": "124",
             "images": {
-                "orig": { "url": "https://i.pinimg.com/originals/124.png" }
+                "orig": { "url": "https://i.pinimg.com/originals/124.png", "width": 2400, "height": 3600 }
             }
         }),
         "Fallback Board",
@@ -57,6 +77,7 @@ fn parse_pin_object_handles_fallbacks_and_rejects_invalid_items() {
         p_orig_only.orig_url,
         "https://i.pinimg.com/originals/124.png"
     );
+    assert_eq!(p_orig_only.orig_size, Some((2400, 3600)));
 }
 
 #[test]
@@ -117,6 +138,7 @@ fn dedupe_related_pins_excludes_source_and_preserves_first_seen_order() {
         pin_url: format!("https://www.pinterest.com/pin/{id}/"),
         preview_url: format!("https://a/{id}.jpg"),
         orig_url: format!("https://a/{id}_orig.jpg"),
+        orig_size: None,
         repin_count: 0,
     };
 
