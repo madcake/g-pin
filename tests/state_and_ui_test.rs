@@ -10,7 +10,7 @@ use gpin::state::auth::{
 };
 use gpin::state::feed::{
     append_unique_feed_items, filter_unseen_pins, next_feed_index, normalize_search_query,
-    resolve_next_feed_pins, search_cache_board_key, FeedBatchCursor,
+    remove_pin_from_feed_items, resolve_next_feed_pins, search_cache_board_key, FeedBatchCursor,
 };
 use gpin::state::mutations::{
     format_delete_pin_result, format_repin_result, should_refresh_feed_after_repin,
@@ -444,6 +444,71 @@ fn delete_pin_validation_and_feedback_formatting_work() {
     assert!(err_fb.is_error);
     assert_eq!(err_fb.pin_id, "p1");
     assert!(err_fb.message.contains("403"));
+}
+
+#[test]
+fn remove_pin_from_feed_and_cache_updates_in_place_without_losing_selection() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let root = std::env::temp_dir().join(format!(
+        "gpin_delete_feed_preserve_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    let cache = AppCache::with_root(&root);
+    let board_id = "board_del";
+
+    let pins: Vec<PinData> = (1..=5).map(|i| sample_pin(&format!("p{i}"))).collect();
+    cache.append_feed(board_id, FeedType::BoardPins.as_str(), &pins);
+
+    // 1. В кэше удаляется только целевой пин, остальные сохраняют порядок
+    assert!(cache.remove_pin_from_feed(board_id, FeedType::BoardPins.as_str(), "p3"));
+    assert!(!cache.remove_pin_from_feed(board_id, FeedType::BoardPins.as_str(), "missing"));
+    let remaining_cached: Vec<String> = cache
+        .load_feed(board_id, FeedType::BoardPins.as_str())
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(remaining_cached, vec!["p1", "p2", "p4", "p5"]);
+
+    // 2. В активной ленте удаляется элемент, смещается cache_offset и корректно корректируется selected_feed_idx
+    let mut items: Vec<FeedItemEntry> = pins
+        .into_iter()
+        .map(|p| FeedItemEntry::from_pin(p, None))
+        .collect();
+    let mut cache_offset = 4usize;
+
+    // Удаляем элемент до выбранного (p2 при selected = 3 -> p4 сдвигается на индекс 2)
+    let (removed, next_sel) = remove_pin_from_feed_items(&mut items, Some(3), &mut cache_offset, "p2");
+    assert_eq!(removed, 1);
+    assert_eq!(cache_offset, 3);
+    assert_eq!(next_sel, Some(2));
+    assert_eq!(items[2].pin.id, "p4");
+
+    // Удаляем сам выбранный последний элемент (p5 при selected = 3 -> индекс клампится на новый последний 2)
+    let (removed2, next_sel2) = remove_pin_from_feed_items(&mut items, Some(3), &mut cache_offset, "p5");
+    assert_eq!(removed2, 1);
+    assert_eq!(cache_offset, 3);
+    assert_eq!(next_sel2, Some(2));
+    let ids: Vec<_> = items.iter().map(|e| e.pin.id.as_str()).collect();
+    assert_eq!(ids, vec!["p1", "p3", "p4"]);
+
+    // Удаление оставшихся элементов до пустой ленты обнуляет selected_feed_idx и удаляет пустой файл кэша
+    let _ = remove_pin_from_feed_items(&mut items, next_sel2, &mut cache_offset, "p1");
+    let _ = remove_pin_from_feed_items(&mut items, Some(1), &mut cache_offset, "p3");
+    let (_, empty_sel) = remove_pin_from_feed_items(&mut items, Some(0), &mut cache_offset, "p4");
+    assert!(items.is_empty());
+    assert_eq!(empty_sel, None);
+    assert_eq!(cache_offset, 0);
+
+    for id in ["p1", "p2", "p4", "p5"] {
+        cache.remove_pin_from_feed(board_id, FeedType::BoardPins.as_str(), id);
+    }
+    assert!(!cache.feed_path(board_id, FeedType::BoardPins.as_str()).exists());
+
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]

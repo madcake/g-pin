@@ -1,5 +1,6 @@
 use super::{DeletePinFeedback, PinterestApp, RepinFeedback};
 use crate::models::{Board, FeedType};
+use crate::state::feed::remove_pin_from_feed_items;
 use gpui_kit::*;
 
 pub fn validate_new_pin_image_url(image_url: &str) -> std::result::Result<String, &'static str> {
@@ -252,9 +253,13 @@ impl PinterestApp {
                 Err(e) => Err(anyhow::anyhow!("Сбой задачи: {}", e)),
             };
             if outcome.is_ok() {
-                cache.clear_feed(&board_id, FeedType::BoardPins.as_str());
+                cache.remove_pin_from_feed(&board_id, FeedType::BoardPins.as_str(), &pin_id);
                 if let Some(sec_id) = &section_id {
-                    cache.clear_feed(&format!("section_{sec_id}"), FeedType::SectionPins.as_str());
+                    cache.remove_pin_from_feed(
+                        &format!("section_{sec_id}"),
+                        FeedType::SectionPins.as_str(),
+                        &pin_id,
+                    );
                 }
             }
             let feedback = format_delete_pin_result(&pin_id, &board_name, &outcome);
@@ -264,13 +269,22 @@ impl PinterestApp {
                 s.status_text = feedback.message.clone();
                 if outcome.is_ok() {
                     s.delete_feedback = None;
-                    if let Some(pos) = s.open_tabs.iter().position(|t| t.pin.id == pin_id) {
+                    while let Some(pos) = s.open_tabs.iter().position(|t| t.pin.id == pin_id) {
                         s.close_tab(pos, cx);
                     }
                     if s.selected_board_id.as_deref() == Some(board_id.as_str())
                         && matches!(s.feed_type, FeedType::BoardPins | FeedType::SectionPins)
                     {
-                        s.start_new_feed(true, cx);
+                        let (_, next_selected) = remove_pin_from_feed_items(
+                            &mut s.feed_items,
+                            s.selected_feed_idx,
+                            &mut s.cache_offset,
+                            &pin_id,
+                        );
+                        s.selected_feed_idx = next_selected;
+                        if s.feed_items.len() < 4 && s.has_more && !s.is_loading_feed {
+                            s.load_next_batch(cx);
+                        }
                     }
                 } else {
                     s.delete_feedback = Some(feedback);
