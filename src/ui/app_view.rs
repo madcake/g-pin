@@ -1,3 +1,4 @@
+use crate::state::tabs::{cycle_tab_index, select_tab_shortcut_index};
 use crate::state::*;
 use crate::ui::status_bar::render_app_status_bar;
 use gpui_kit::component::*;
@@ -18,25 +19,68 @@ impl Render for PinterestApp {
             .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.navigate_feed(1, cx)))
             .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.navigate_feed(-1, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, _, cx| {
-                if let Some(idx) = this.active_tab_idx {
-                    this.close_tab(idx, cx);
-                }
+                this.close_active_tab_by_shortcut(cx);
             }))
             .on_action(cx.listener(|this, _: &CloseAllTabs, _, cx| {
                 this.close_all_tabs(cx);
             }))
+            .on_action(cx.listener(|this, _: &ReopenClosedTab, _, cx| {
+                this.reopen_closed_tab(cx);
+            }))
             .on_action(cx.listener(|this, _: &NextTab, _, cx| {
-                if this.open_tabs.len() > 1 {
-                    let cur = this.active_tab_idx.unwrap_or(0);
-                    let next = (cur + 1) % this.open_tabs.len();
+                if let Some(next) = cycle_tab_index(this.active_tab_idx, this.open_tabs.len(), 1) {
                     this.set_active_tab(next, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &PrevTab, _, cx| {
-                if this.open_tabs.len() > 1 {
-                    let cur = this.active_tab_idx.unwrap_or(0);
-                    let prev = (cur + this.open_tabs.len() - 1) % this.open_tabs.len();
+                if let Some(prev) = cycle_tab_index(this.active_tab_idx, this.open_tabs.len(), -1)
+                {
                     this.set_active_tab(prev, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab1, _, cx| {
+                if let Some(idx) = select_tab_shortcut_index(this.open_tabs.len(), 1) {
+                    this.set_active_tab(idx, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab2, _, cx| {
+                if let Some(idx) = select_tab_shortcut_index(this.open_tabs.len(), 2) {
+                    this.set_active_tab(idx, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab3, _, cx| {
+                if let Some(idx) = select_tab_shortcut_index(this.open_tabs.len(), 3) {
+                    this.set_active_tab(idx, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab4, _, cx| {
+                if let Some(idx) = select_tab_shortcut_index(this.open_tabs.len(), 4) {
+                    this.set_active_tab(idx, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab5, _, cx| {
+                if let Some(idx) = select_tab_shortcut_index(this.open_tabs.len(), 5) {
+                    this.set_active_tab(idx, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab6, _, cx| {
+                if let Some(idx) = select_tab_shortcut_index(this.open_tabs.len(), 6) {
+                    this.set_active_tab(idx, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab7, _, cx| {
+                if let Some(idx) = select_tab_shortcut_index(this.open_tabs.len(), 7) {
+                    this.set_active_tab(idx, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab8, _, cx| {
+                if let Some(idx) = select_tab_shortcut_index(this.open_tabs.len(), 8) {
+                    this.set_active_tab(idx, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SelectTabLast, _, cx| {
+                if let Some(idx) = select_tab_shortcut_index(this.open_tabs.len(), 9) {
+                    this.set_active_tab(idx, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &RefreshBoard, _, cx| this.start_new_feed(true, cx)))

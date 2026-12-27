@@ -1,15 +1,20 @@
 use gpui_kit::component::tab::{Tab, TabBar, TabVariant};
 use gpui_kit::component::{Selectable as _, Sizable as _, Size};
 use gpui_kit::px;
-use gpin::models::PinData;
+use gpin::models::{PinData, SavedTabState};
 use gpin::state::tabs::{
-    OpenTabAction, TabMetaState, TabOpenMode, apply_open_pin_preview_or_new,
-    close_tabs_to_right_vec, next_active_tab_after_open, reorder_tabs_vec,
-    resolve_tab_open_action, retain_only_tab_idx, tab_open_mode_for_click,
-    tab_open_mode_for_click_count, tab_open_mode_for_mouse_down,
+    OpenTabAction, PinTabAction, TabLookupMeta, TabMetaState, TabOpenMode,
+    apply_open_pin_preview_or_new, clamp_reorder_destination, close_duplicate_tabs_vec,
+    close_tabs_to_left_vec, close_tabs_to_right_preserving_locked, close_tabs_to_right_vec,
+    cycle_tab_index, enforce_locked_tab_order, locked_boundary_insert_index,
+    next_active_tab_after_open, reorder_tabs_vec, resolve_pin_open_decision,
+    resolve_tab_open_action, retain_only_tab_idx, retain_tab_idx_preserving_locked,
+    select_tab_shortcut_index, tab_open_mode_for_click, tab_open_mode_for_click_count,
+    tab_open_mode_for_mouse_down,
 };
 use gpin::ui::tab_bar::{
-    TAB_LABEL_MAX_CHARS, TAB_MAX_WIDTH, format_pin_tab_title, tab_click_should_duplicate_count,
+    TAB_LABEL_MAX_CHARS, TAB_MAX_WIDTH, TabDoubleClickAction, format_pin_tab_title,
+    format_tab_tooltip_from_saved, format_tab_zoom_badge, tab_double_click_action,
 };
 
 fn sample_pin(id: &str, title: &str) -> PinData {
@@ -233,14 +238,147 @@ fn opening_pins_with_single_and_double_clicks_and_tab_double_click_behave_accura
     assert_eq!((tabs[2].0.as_str(), tabs[2].1), ("1", false));
     assert_eq!(active, Some(1));
 
-    // 6. Двойной щелчок по уже открытой вкладке (даже того же пина P3) -> создаёт копию вкладки
-    assert!(tab_click_should_duplicate_count(2));
-    assert!(!tab_click_should_duplicate_count(1));
-    let dup_src = tabs[1].clone();
-    tabs.insert(2, (dup_src.0, false, dup_src.2));
-    assert_eq!(tabs.len(), 4);
-    assert_eq!((tabs[1].0.as_str(), tabs[1].1), ("3", false));
-    assert_eq!((tabs[2].0.as_str(), tabs[2].1), ("3", false));
+    // 6. Повторный Cmd+Click по уже открытой закреплённой P1 и двойной клик по preview P2
+    //    не плодят дубликаты: первый фокусирует P1 (без переключения, если фоновый), второй переводит preview P2 -> pinned
+    active = apply_open_pin_preview_or_new(
+        &mut tabs,
+        active,
+        &p1.id,
+        tab_open_mode_for_click(1, true),
+        |_| unreachable!("already open P1 must not spawn a duplicate"),
+    );
+    assert_eq!(tabs.len(), 3);
+    assert_eq!(active, Some(1));
+
+    // Первый клик по P2 переводит фокус на существующий preview P2, а второй (click_count = 2) закрепляет его на месте
+    active = apply_open_pin_preview_or_new(
+        &mut tabs,
+        active,
+        &p2.id,
+        tab_open_mode_for_click_count(1),
+        |_| unreachable!("existing preview P2 should be focused"),
+    );
+    assert_eq!(active, Some(0));
+    active = apply_open_pin_preview_or_new(
+        &mut tabs,
+        active,
+        &p2.id,
+        tab_open_mode_for_click_count(2),
+        |_| unreachable!("double click on same preview pin should promote it in place"),
+    );
+    assert_eq!(tabs.len(), 3);
+    assert_eq!((tabs[0].0.as_str(), tabs[0].1), ("2", false));
+    assert_eq!(active, Some(0));
+
+    // 7. Двойной щелчок по самой вкладке в TabBar закрепляет preview-вкладку и ничего не дублирует на уже закреплённой
+    assert_eq!(tab_double_click_action(true), TabDoubleClickAction::PinPreview);
+    assert_eq!(tab_double_click_action(false), TabDoubleClickAction::None);
+}
+
+#[test]
+fn tab_dedupe_navigation_close_left_locked_and_tooltip_helpers_work() {
+    // 1. Дедупликация и промоут preview при двойном клике по карточке
+    let lookup = vec![
+        TabLookupMeta {
+            pin_id: "p1",
+            is_preview: false,
+            is_locked: true,
+        },
+        TabLookupMeta {
+            pin_id: "p2",
+            is_preview: true,
+            is_locked: false,
+        },
+    ];
+    assert_eq!(
+        resolve_pin_open_decision(&lookup, "p1", TabOpenMode::NewPinnedTabBackground),
+        PinTabAction::FocusExisting(0)
+    );
+    assert_eq!(
+        resolve_pin_open_decision(&lookup, "p2", TabOpenMode::NewPinnedTab),
+        PinTabAction::PromotePreviewAt(1)
+    );
+    assert_eq!(
+        resolve_pin_open_decision(&lookup, "p3", TabOpenMode::Preview),
+        PinTabAction::ReplacePreviewAt(1)
+    );
+
+    // 2. Циклическая навигация и Cmd/Ctrl+1..9
+    assert_eq!(cycle_tab_index(Some(0), 3, -1), Some(2));
+    assert_eq!(cycle_tab_index(Some(2), 3, 1), Some(0));
+    assert_eq!(cycle_tab_index(None, 0, 1), None);
+    assert_eq!(select_tab_shortcut_index(5, 1), Some(0));
+    assert_eq!(select_tab_shortcut_index(5, 4), Some(3));
+    assert_eq!(select_tab_shortcut_index(5, 8), None);
+    assert_eq!(select_tab_shortcut_index(5, 9), Some(4));
+    assert_eq!(select_tab_shortcut_index(0, 1), None);
+
+    // 3. Защита locked-вкладок при закрытии слева/справа/остальных, дубликатов и перетаскивании
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct Item(&'static str, bool);
+    let mut tabs = vec![
+        Item("p1", true),
+        Item("p2", false),
+        Item("p2", false),
+        Item("p3", false),
+        Item("p4", false),
+    ];
+
+    let active_left = close_tabs_to_left_vec(&mut tabs, Some(3), 3, |t| t.1);
+    assert_eq!(tabs, vec![Item("p1", true), Item("p3", false), Item("p4", false)]);
+    assert_eq!(active_left, Some(1));
+
+    let mut dup_tabs = vec![
+        Item("p1", true),
+        Item("p2", false),
+        Item("p3", false),
+        Item("p2", false),
+    ];
+    let active_dups = close_duplicate_tabs_vec(&mut dup_tabs, Some(3), |t| t.0);
+    assert_eq!(dup_tabs, vec![Item("p1", true), Item("p2", false), Item("p3", false)]);
+    assert_eq!(active_dups, Some(1));
+
+    let active_right = close_tabs_to_right_preserving_locked(&mut dup_tabs, Some(2), 0, |t| t.1);
+    assert_eq!(dup_tabs, vec![Item("p1", true)]);
+    assert_eq!(active_right, Some(0));
+
+    let mut keep_locked = vec![Item("p1", true), Item("p2", false), Item("p3", false)];
+    let active_others = retain_tab_idx_preserving_locked(&mut keep_locked, 2, |t| t.1);
+    assert_eq!(keep_locked, vec![Item("p1", true), Item("p3", false)]);
+    assert_eq!(active_others, Some(1));
+
+    // Порядок и границы перестановки locked/unlocked
+    let mut mixed = vec![Item("u1", false), Item("l1", true), Item("u2", false)];
+    let fixed_active = enforce_locked_tab_order(&mut mixed, Some(0), |t| t.1);
+    assert_eq!(mixed, vec![Item("l1", true), Item("u1", false), Item("u2", false)]);
+    assert_eq!(fixed_active, Some(1));
+    assert_eq!(clamp_reorder_destination(&mixed, 1, 0, |t| t.1), 1);
+    assert_eq!(clamp_reorder_destination(&mixed, 0, 2, |t| t.1), 0);
+    assert_eq!(locked_boundary_insert_index(&mixed, 0, false, |t| t.1), 1);
+    assert_eq!(locked_boundary_insert_index(&mixed, 2, true, |t| t.1), 1);
+
+    // 4. Форматирование zoom-бейджа и tooltip для вкладки
+    assert_eq!(format_tab_zoom_badge(1.0), None);
+    assert_eq!(format_tab_zoom_badge(1.5), Some("150%".to_string()));
+
+    let pin = sample_pin("99", "Arch Study");
+    let tip = format_tab_tooltip_from_saved(
+        &SavedTabState {
+            pin,
+            is_preview: false,
+            is_board_pin: true,
+            is_locked: true,
+            zoom: 1.5,
+            pan_x: 0.0,
+            pan_y: 0.0,
+        },
+        Some((1200, 1800)),
+    );
+    assert!(tip.contains("Arch Study"));
+    assert!(tip.contains("Закреплена постоянно"));
+    assert!(tip.contains("На вашей доске"));
+    assert!(tip.contains("1200 × 1800 px"));
+    assert!(tip.contains("Масштаб: 150%"));
 }
 
 #[test]

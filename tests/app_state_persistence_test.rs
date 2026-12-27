@@ -1,5 +1,5 @@
 use gpin::cache::AppCache;
-use gpin::models::{Board, PinData, SavedAppState};
+use gpin::models::{Board, PinData, SavedAppState, SavedTabState};
 use gpin::state::resolve_selected_board_id;
 use gpin::state::tabs::{
     SavePinOutcome, default_pin_save_dir, execute_pin_save, prepare_pin_save_prompt_args_with_dir,
@@ -45,7 +45,28 @@ fn app_state_roundtrip_saves_board_open_pins_active_pin_and_dialog_dir() {
     let state = SavedAppState {
         selected_board_id: Some("board_2".into()),
         open_pins: vec![sample_pin("101"), sample_pin("202")],
+        open_tabs: vec![
+            SavedTabState {
+                pin: sample_pin("101"),
+                is_preview: false,
+                is_board_pin: true,
+                is_locked: true,
+                zoom: 1.5,
+                pan_x: -20.0,
+                pan_y: 12.0,
+            },
+            SavedTabState {
+                pin: sample_pin("202"),
+                is_preview: true,
+                is_board_pin: false,
+                is_locked: false,
+                zoom: 1.0,
+                pan_x: 0.0,
+                pan_y: 0.0,
+            },
+        ],
         active_pin_id: Some("202".into()),
+        active_tab_idx: Some(1),
         last_save_dir: Some(save_dir.clone()),
     };
 

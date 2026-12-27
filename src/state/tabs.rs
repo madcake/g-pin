@@ -1,11 +1,14 @@
 use super::PinterestApp;
 use crate::cache::CacheBucket;
-use crate::models::{OpenPinTab, PinData, PinRecsSource};
+use crate::models::{ClosedTabEntry, OpenPinTab, PinData, PinRecsSource, SavedTabState};
 use crate::ui::recs_grid::{RECS_GRID_COLS, build_recs_grid_areas_for_panel_width};
 use gpui_kit::component::grid_layout::GridLayoutState;
-use gpui_kit::{AppContext as _, Context, Pixels, Point, ScrollHandle};
+use gpui_kit::{AppContext as _, Context, Pixels, Point, ScrollHandle, ScrollStrategy};
+use std::collections::HashSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+
+const MAX_CLOSED_TABS_HISTORY: usize = 20;
 
 const BASE_IMAGE_WIDTH: f32 = 460.0;
 const VIEWPORT_WIDTH: f32 = 496.0;
@@ -166,6 +169,62 @@ pub fn next_active_tab_after_open(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinTabAction {
+    FocusExisting(usize),
+    PromotePreviewAt(usize),
+    ReplacePreviewAt(usize),
+    AppendNew { is_preview: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TabLookupMeta<'a> {
+    pub pin_id: &'a str,
+    pub is_preview: bool,
+    pub is_locked: bool,
+}
+
+/// Разрешает действие открытия пина с учётом дедупликации уже открытых вкладок
+/// и защиты от двойной вкладки `[preview X, pinned X]` при двойном щелчке.
+pub fn resolve_pin_open_decision(
+    tabs: &[TabLookupMeta<'_>],
+    pin_id: &str,
+    mode: TabOpenMode,
+) -> PinTabAction {
+    // 1. Закреплённый (locked или обычный non-preview) таб с таким pin_id уже открыт -> не плодим дубль
+    if let Some(pos) = tabs
+        .iter()
+        .position(|t| !t.is_preview && t.pin_id == pin_id)
+    {
+        return PinTabAction::FocusExisting(pos);
+    }
+
+    // 2. Preview-таб с этим же пином уже открыт
+    if let Some(preview_pos) = tabs
+        .iter()
+        .position(|t| t.is_preview && t.pin_id == pin_id)
+    {
+        return match mode {
+            TabOpenMode::Preview => PinTabAction::FocusExisting(preview_pos),
+            TabOpenMode::NewPinnedTab | TabOpenMode::NewPinnedTabBackground => {
+                PinTabAction::PromotePreviewAt(preview_pos)
+            }
+        };
+    }
+
+    // 3. Обычное открытие: замена preview или добавление новой вкладки
+    let metas: Vec<TabMetaState> = tabs
+        .iter()
+        .map(|t| TabMetaState {
+            is_preview: t.is_preview,
+        })
+        .collect();
+    match resolve_tab_open_action(&metas, mode) {
+        OpenTabAction::ReplacePreviewAt(idx) => PinTabAction::ReplacePreviewAt(idx),
+        OpenTabAction::AppendNew { is_preview } => PinTabAction::AppendNew { is_preview },
+    }
+}
+
 /// Чистая модель списка вкладок (без GPUI `Entity`), применяющая те же правила,
 /// что и `PinterestApp::open_pin_with_mode` / `duplicate_tab` / `pin_tab` / `reorder_tabs`.
 pub fn apply_open_pin_preview_or_new<T>(
@@ -175,26 +234,25 @@ pub fn apply_open_pin_preview_or_new<T>(
     mode: TabOpenMode,
     make_item: impl FnOnce(bool) -> T,
 ) -> Option<usize> {
-    if mode == TabOpenMode::Preview {
-        if let Some(pos) = tabs
-            .iter()
-            .position(|(id, is_preview, _)| !*is_preview && id == pin_id)
-        {
-            return Some(pos);
-        }
-    }
-    let metas: Vec<TabMetaState> = tabs
+    let lookup: Vec<TabLookupMeta<'_>> = tabs
         .iter()
-        .map(|(_, is_preview, _)| TabMetaState {
+        .map(|(id, is_preview, _)| TabLookupMeta {
+            pin_id: id.as_str(),
             is_preview: *is_preview,
+            is_locked: false,
         })
         .collect();
-    match resolve_tab_open_action(&metas, mode) {
-        OpenTabAction::ReplacePreviewAt(idx) => {
+    match resolve_pin_open_decision(&lookup, pin_id, mode) {
+        PinTabAction::FocusExisting(pos) => next_active_tab_after_open(active_idx, pos, mode),
+        PinTabAction::PromotePreviewAt(pos) => {
+            tabs[pos].1 = false;
+            next_active_tab_after_open(active_idx, pos, mode)
+        }
+        PinTabAction::ReplacePreviewAt(idx) => {
             tabs[idx] = (pin_id.to_string(), true, make_item(true));
             next_active_tab_after_open(active_idx, idx, mode)
         }
-        OpenTabAction::AppendNew { is_preview } => {
+        PinTabAction::AppendNew { is_preview } => {
             tabs.push((pin_id.to_string(), is_preview, make_item(is_preview)));
             let opened_idx = tabs.len() - 1;
             next_active_tab_after_open(active_idx, opened_idx, mode)
@@ -223,15 +281,95 @@ pub fn reorder_tabs_vec<T>(items: &mut Vec<T>, active_idx: Option<usize>, from: 
     })
 }
 
-/// Возвращает новый активный индекс после закрытия всех вкладок, кроме `keep_idx`.
-pub fn retain_only_tab_idx<T>(items: &mut Vec<T>, keep_idx: usize) -> Option<usize> {
+/// Возвращает новый активный индекс после закрытия всех вкладок, кроме `keep_idx`
+/// и защищённых вкладок (`is_locked == true`).
+pub fn retain_tab_idx_preserving_locked<T>(
+    items: &mut Vec<T>,
+    keep_idx: usize,
+    is_locked: impl Fn(&T) -> bool,
+) -> Option<usize> {
     if keep_idx >= items.len() {
         return None;
     }
-    let kept = items.remove(keep_idx);
-    items.clear();
-    items.push(kept);
-    Some(0)
+    let mut kept_target_pos = None;
+    let mut retained = Vec::with_capacity(items.len());
+    for (idx, item) in items.drain(..).enumerate() {
+        if idx == keep_idx || is_locked(&item) {
+            if idx == keep_idx {
+                kept_target_pos = Some(retained.len());
+            }
+            retained.push(item);
+        }
+    }
+    *items = retained;
+    kept_target_pos
+}
+
+/// Возвращает новый активный индекс после закрытия всех вкладок, кроме `keep_idx`.
+pub fn retain_only_tab_idx<T>(items: &mut Vec<T>, keep_idx: usize) -> Option<usize> {
+    retain_tab_idx_preserving_locked(items, keep_idx, |_| false)
+}
+
+/// Закрывает незафиксированные вкладки слева от `pivot_idx` и корректирует активный индекс.
+pub fn close_tabs_to_left_vec<T>(
+    items: &mut Vec<T>,
+    active_idx: Option<usize>,
+    pivot_idx: usize,
+    is_locked: impl Fn(&T) -> bool,
+) -> Option<usize> {
+    if items.is_empty() || pivot_idx >= items.len() {
+        return active_idx;
+    }
+    let mut next_active = None;
+    let mut retained = Vec::with_capacity(items.len());
+    for (idx, item) in items.drain(..).enumerate() {
+        let keep = idx >= pivot_idx || is_locked(&item);
+        if keep {
+            if active_idx == Some(idx) {
+                next_active = Some(retained.len());
+            }
+            retained.push(item);
+        }
+    }
+    *items = retained;
+    if next_active.is_some() {
+        next_active
+    } else if items.is_empty() {
+        None
+    } else {
+        active_idx.map(|cur| cur.min(items.len() - 1))
+    }
+}
+
+/// Закрывает вкладки справа от `pivot_idx` (сохраняя `is_locked`) и корректирует активный индекс.
+pub fn close_tabs_to_right_preserving_locked<T>(
+    items: &mut Vec<T>,
+    active_idx: Option<usize>,
+    pivot_idx: usize,
+    is_locked: impl Fn(&T) -> bool,
+) -> Option<usize> {
+    if items.is_empty() || pivot_idx >= items.len() {
+        return active_idx;
+    }
+    let mut next_active = None;
+    let mut retained = Vec::with_capacity(items.len());
+    for (idx, item) in items.drain(..).enumerate() {
+        let keep = idx <= pivot_idx || is_locked(&item);
+        if keep {
+            if active_idx == Some(idx) {
+                next_active = Some(retained.len());
+            }
+            retained.push(item);
+        }
+    }
+    *items = retained;
+    if next_active.is_some() {
+        next_active
+    } else if items.is_empty() {
+        None
+    } else {
+        Some(pivot_idx.min(items.len() - 1))
+    }
 }
 
 /// Возвращает новый активный индекс после закрытия всех вкладок справа от `pivot_idx`.
@@ -240,11 +378,167 @@ pub fn close_tabs_to_right_vec<T>(
     active_idx: Option<usize>,
     pivot_idx: usize,
 ) -> Option<usize> {
-    if items.is_empty() || pivot_idx >= items.len() {
+    close_tabs_to_right_preserving_locked(items, active_idx, pivot_idx, |_| false)
+}
+
+/// Закрывает дубликаты вкладок по `pin_id`, оставляя первое вхождение (предпочитая закреплённую/активную).
+pub fn close_duplicate_tabs_vec<T>(
+    items: &mut Vec<T>,
+    active_idx: Option<usize>,
+    pin_id_of: impl Fn(&T) -> &str,
+) -> Option<usize> {
+    if items.len() <= 1 {
         return active_idx;
     }
-    items.truncate(pivot_idx + 1);
-    active_idx.map(|cur| cur.min(items.len() - 1))
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut retained = Vec::with_capacity(items.len());
+    let mut retained_ids: Vec<String> = Vec::with_capacity(items.len());
+    let active_pin_id = active_idx.and_then(|i| items.get(i)).map(|t| pin_id_of(t).to_string());
+    let mut next_active = None;
+
+    for (idx, item) in items.drain(..).enumerate() {
+        let id = pin_id_of(&item).to_string();
+        if seen.insert(id.clone()) {
+            if active_idx == Some(idx) {
+                next_active = Some(retained.len());
+            }
+            retained_ids.push(id);
+            retained.push(item);
+        }
+    }
+
+    if next_active.is_none() {
+        if let Some(target_id) = active_pin_id {
+            next_active = retained_ids.iter().position(|id| id == &target_id);
+        }
+    }
+    *items = retained;
+    if next_active.is_some() {
+        next_active
+    } else if items.is_empty() {
+        None
+    } else {
+        active_idx.map(|cur| cur.min(items.len() - 1))
+    }
+}
+
+/// Вычисляет индекс вкладки при циклическом переключении (`step = +1` / `-1`).
+pub fn cycle_tab_index(
+    active_idx: Option<usize>,
+    total_tabs: usize,
+    step: isize,
+) -> Option<usize> {
+    if total_tabs == 0 {
+        return None;
+    }
+    if total_tabs == 1 {
+        return Some(0);
+    }
+    let cur = active_idx.unwrap_or(0).min(total_tabs - 1) as isize;
+    Some((cur + step).rem_euclid(total_tabs as isize) as usize)
+}
+
+/// Вычисляет индекс вкладки для шортката `Cmd/Ctrl + 1..9` (`slot = 9` -> последняя вкладка).
+pub fn select_tab_shortcut_index(total_tabs: usize, slot_1_based: usize) -> Option<usize> {
+    if total_tabs == 0 || slot_1_based == 0 {
+        return None;
+    }
+    if slot_1_based >= 9 {
+        Some(total_tabs - 1)
+    } else {
+        let idx = slot_1_based - 1;
+        (idx < total_tabs).then_some(idx)
+    }
+}
+
+/// Находит индекс восстановления вкладки при смешении locked и обычных вкладок.
+pub fn locked_boundary_insert_index<T>(
+    tabs: &[T],
+    raw_idx: usize,
+    want_locked: bool,
+    is_locked: impl Fn(&T) -> bool,
+) -> usize {
+    let locked_count = tabs.iter().take_while(|t| is_locked(t)).count();
+    if want_locked {
+        raw_idx.min(locked_count)
+    } else {
+        raw_idx.clamp(locked_count, tabs.len())
+    }
+}
+
+/// Поддерживает инвариант: все `is_locked` вкладки располагаются блоком слева.
+pub fn enforce_locked_tab_order<T>(
+    items: &mut Vec<T>,
+    active_idx: Option<usize>,
+    is_locked: impl Fn(&T) -> bool,
+) -> Option<usize> {
+    if items.is_empty() {
+        return None;
+    }
+    let mut locked = Vec::new();
+    let mut unlocked = Vec::new();
+    let active_was_locked = active_idx.and_then(|i| items.get(i)).map(&is_locked);
+    let mut locked_pos = None;
+    let mut unlocked_pos = None;
+
+    for (idx, item) in items.drain(..).enumerate() {
+        let item_locked = is_locked(&item);
+        if item_locked {
+            if active_idx == Some(idx) {
+                locked_pos = Some(locked.len());
+            }
+            locked.push(item);
+        } else {
+            if active_idx == Some(idx) {
+                unlocked_pos = Some(unlocked.len());
+            }
+            unlocked.push(item);
+        }
+    }
+    let locked_len = locked.len();
+    items.extend(locked);
+    items.extend(unlocked);
+    match active_was_locked {
+        Some(true) => locked_pos,
+        Some(false) => unlocked_pos.map(|p| locked_len + p),
+        None => None,
+    }
+}
+
+/// Сбрасывает `selected_index` после завершения перестановки, если `target` пересекает границу locked/unlocked.
+pub fn clamp_reorder_destination<T>(
+    items: &[T],
+    from: usize,
+    to: usize,
+    is_locked: impl Fn(&T) -> bool,
+) -> usize {
+    let Some(moving) = items.get(from) else {
+        return to;
+    };
+    let locked_count = items.iter().take_while(|t| is_locked(t)).count();
+    if is_locked(moving) {
+        to.min(locked_count.saturating_sub(1))
+    } else {
+        to.clamp(locked_count, items.len().saturating_sub(1))
+    }
+}
+
+pub fn resolve_active_tab_index_with_saved(
+    open_tabs: &[OpenPinTab],
+    saved_active_idx: Option<usize>,
+    active_pin_id: Option<&str>,
+) -> Option<usize> {
+    if open_tabs.is_empty() {
+        return None;
+    }
+    if let Some(idx) = saved_active_idx {
+        if let Some(tab) = open_tabs.get(idx) {
+            if active_pin_id.is_none_or(|id| tab.pin.id == id) {
+                return Some(idx);
+            }
+        }
+    }
+    resolve_active_tab_index(open_tabs, active_pin_id)
 }
 
 pub fn resolve_active_tab_index(open_tabs: &[OpenPinTab], active_pin_id: Option<&str>) -> Option<usize> {
@@ -465,74 +759,168 @@ pub fn should_reuse_preview_as_original(pin: &PinData, preview_path: Option<&Pat
 }
 
 impl PinterestApp {
+    fn sync_feed_selection_with_active_tab(&mut self) {
+        let Some(active_pin_id) = self
+            .active_tab_idx
+            .and_then(|idx| self.open_tabs.get(idx))
+            .map(|t| t.pin.id.as_str())
+        else {
+            return;
+        };
+        if let Some(feed_idx) = self
+            .feed_items
+            .iter()
+            .position(|entry| entry.pin.id == active_pin_id)
+        {
+            self.selected_feed_idx = Some(feed_idx);
+        }
+    }
+
+    fn scroll_active_tab_into_view(&self) {
+        if let Some(idx) = self.active_tab_idx {
+            if idx < self.open_tabs.len() {
+                self.tab_bar_scroll.scroll_to_item(idx);
+            }
+        }
+    }
+
+    fn record_closed_tabs(&mut self, removed: impl IntoIterator<Item = (usize, OpenPinTab)>) {
+        for (original_index, tab) in removed {
+            self.closed_tabs.push(ClosedTabEntry {
+                pin: tab.pin,
+                is_board_pin: tab.is_board_pin,
+                is_locked: tab.is_locked,
+                original_index,
+                zoom: tab.target_zoom,
+                pan_x: tab.target_pan_x,
+                pan_y: tab.target_pan_y,
+            });
+        }
+        if self.closed_tabs.len() > MAX_CLOSED_TABS_HISTORY {
+            let excess = self.closed_tabs.len() - MAX_CLOSED_TABS_HISTORY;
+            self.closed_tabs.drain(0..excess);
+        }
+    }
+
+    fn build_restored_tab(
+        &self,
+        saved: SavedTabState,
+        cx: &mut Context<Self>,
+    ) -> OpenPinTab {
+        let pin = saved.pin;
+        let is_board_pin = saved.is_board_pin || self.cache.is_board_pin_cached(&pin);
+        let preview_path = self.cache.existing_cached_image(&pin.preview_url);
+        let orig_path = if !pin.orig_url.trim().is_empty() {
+            self.cache.existing_cached_image(&pin.orig_url)
+        } else {
+            None
+        }
+        .or_else(|| {
+            if should_reuse_preview_as_original(&pin, preview_path.as_ref()) {
+                preview_path.clone()
+            } else {
+                None
+            }
+        });
+        let orig_dims = orig_path
+            .as_deref()
+            .and_then(|p| image::image_dimensions(p).ok())
+            .or(pin.orig_size);
+        let image_size = orig_dims.or_else(|| {
+            preview_path
+                .as_deref()
+                .and_then(|p| image::image_dimensions(p).ok())
+        });
+        let recs_grid_state = cx.new(|cx| {
+            GridLayoutState::new(cx)
+                .cols(RECS_GRID_COLS)
+                .draggable(false)
+                .resizable(false)
+        });
+        let clamped_zoom = saved.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        let (safe_pan_x, safe_pan_y) = if clamped_zoom <= 1.01 {
+            (0.0, 0.0)
+        } else {
+            (saved.pan_x, saved.pan_y)
+        };
+
+        OpenPinTab {
+            pin,
+            is_preview: saved.is_preview && !saved.is_locked,
+            is_board_pin,
+            is_locked: saved.is_locked,
+            preview_path,
+            orig_path,
+            image_size,
+            orig_image_size: orig_dims,
+            is_loading_orig: false,
+            zoom: clamped_zoom,
+            target_zoom: clamped_zoom,
+            pan_x: safe_pan_x,
+            target_pan_x: safe_pan_x,
+            pan_y: safe_pan_y,
+            target_pan_y: safe_pan_y,
+            zoom_anim_last_tick_ms: None,
+            drag_anchor: None,
+            recommendations: Vec::new(),
+            recs_grid_state,
+            recs_scroll_handle: ScrollHandle::new(),
+            rec_bookmark: None,
+            rec_source: PinRecsSource::RelatedPinFeed,
+            is_loading_recs: false,
+            recs_error: None,
+        }
+    }
+
     pub fn restore_open_pins(
         &mut self,
         pins: Vec<PinData>,
         active_pin_id: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        self.open_tabs.clear();
-        for pin in pins {
-            if self.open_tabs.iter().any(|t| t.pin.id == pin.id) {
-                continue;
-            }
-            let is_board_pin = self.cache.is_board_pin_cached(&pin);
-            let preview_path = self.cache.existing_cached_image(&pin.preview_url);
-            let orig_path = if !pin.orig_url.trim().is_empty() {
-                self.cache.existing_cached_image(&pin.orig_url)
-            } else {
-                None
-            }
-            .or_else(|| {
-                if should_reuse_preview_as_original(&pin, preview_path.as_ref()) {
-                    preview_path.clone()
-                } else {
-                    None
-                }
-            });
-            let orig_dims = orig_path
-                .as_deref()
-                .and_then(|p| image::image_dimensions(p).ok())
-                .or(pin.orig_size);
-            let image_size = orig_dims.or_else(|| {
-                preview_path
-                    .as_deref()
-                    .and_then(|p| image::image_dimensions(p).ok())
-            });
-            let recs_grid_state = cx.new(|cx| {
-                GridLayoutState::new(cx)
-                    .cols(RECS_GRID_COLS)
-                    .draggable(false)
-                    .resizable(false)
-            });
+        self.restore_open_tabs(Vec::new(), pins, None, active_pin_id, cx);
+    }
 
-            self.open_tabs.push(OpenPinTab {
-                pin,
-                is_preview: false,
-                is_board_pin,
-                preview_path,
-                orig_path,
-                image_size,
-                orig_image_size: orig_dims,
-                is_loading_orig: false,
-                zoom: 1.0,
-                target_zoom: 1.0,
-                pan_x: 0.0,
-                target_pan_x: 0.0,
-                pan_y: 0.0,
-                target_pan_y: 0.0,
-                zoom_anim_last_tick_ms: None,
-                drag_anchor: None,
-                recommendations: Vec::new(),
-                recs_grid_state,
-                recs_scroll_handle: ScrollHandle::new(),
-                rec_bookmark: None,
-                rec_source: PinRecsSource::RelatedPinFeed,
-                is_loading_recs: false,
-                recs_error: None,
-            });
+    pub fn restore_open_tabs(
+        &mut self,
+        saved_tabs: Vec<SavedTabState>,
+        legacy_pins: Vec<PinData>,
+        saved_active_idx: Option<usize>,
+        active_pin_id: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_tabs.clear();
+        if !saved_tabs.is_empty() {
+            for saved in saved_tabs {
+                let tab = self.build_restored_tab(saved, cx);
+                self.open_tabs.push(tab);
+            }
+        } else {
+            for pin in legacy_pins {
+                if self.open_tabs.iter().any(|t| t.pin.id == pin.id) {
+                    continue;
+                }
+                let tab = self.build_restored_tab(
+                    SavedTabState {
+                        pin,
+                        is_preview: false,
+                        is_board_pin: false,
+                        is_locked: false,
+                        zoom: 1.0,
+                        pan_x: 0.0,
+                        pan_y: 0.0,
+                    },
+                    cx,
+                );
+                self.open_tabs.push(tab);
+            }
         }
-        self.active_tab_idx = resolve_active_tab_index(&self.open_tabs, active_pin_id);
+        let resolved_active =
+            resolve_active_tab_index_with_saved(&self.open_tabs, saved_active_idx, active_pin_id);
+        self.active_tab_idx =
+            enforce_locked_tab_order(&mut self.open_tabs, resolved_active, |t| t.is_locked);
+        self.scroll_active_tab_into_view();
+        self.sync_feed_selection_with_active_tab();
         cx.notify();
     }
 
@@ -654,6 +1042,8 @@ impl PinterestApp {
             return;
         }
         self.active_tab_idx = Some(idx);
+        self.sync_feed_selection_with_active_tab();
+        self.scroll_active_tab_into_view();
         self.persist_state();
         self.load_active_tab_if_needed(cx);
         cx.notify();
@@ -663,9 +1053,40 @@ impl PinterestApp {
         if let Some(tab) = self.open_tabs.get_mut(idx) {
             if tab.is_preview {
                 tab.is_preview = false;
+                self.persist_state();
                 cx.notify();
             }
         }
+    }
+
+    pub fn toggle_lock_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.open_tabs.get_mut(idx) else {
+            return;
+        };
+        tab.is_locked = !tab.is_locked;
+        if tab.is_locked {
+            tab.is_preview = false;
+        }
+        self.active_tab_idx =
+            enforce_locked_tab_order(&mut self.open_tabs, self.active_tab_idx, |t| t.is_locked);
+        self.scroll_active_tab_into_view();
+        self.persist_state();
+        cx.notify();
+    }
+
+    pub fn reveal_tab_pin_in_feed(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let Some(pin_id) = self.open_tabs.get(idx).map(|t| t.pin.id.clone()) else {
+            return;
+        };
+        if let Some(feed_idx) = self.feed_items.iter().position(|e| e.pin.id == pin_id) {
+            self.selected_feed_idx = Some(feed_idx);
+            self.feed_scroll_handle
+                .scroll_to_item(feed_idx, ScrollStrategy::Center);
+            self.set_status("Пин найден и выделен в ленте");
+        } else {
+            self.set_status("Этого пина нет в текущей загруженной ленте");
+        }
+        cx.notify();
     }
 
     pub fn duplicate_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
@@ -689,6 +1110,7 @@ impl PinterestApp {
             pin: src.pin.clone(),
             is_preview: false,
             is_board_pin: src.is_board_pin,
+            is_locked: false,
             preview_path: src.preview_path.clone(),
             orig_path: src.orig_path.clone(),
             image_size: src.image_size,
@@ -711,17 +1133,21 @@ impl PinterestApp {
             recs_error: src.recs_error.clone(),
         };
 
-        let insert_idx = (idx + 1).min(self.open_tabs.len());
+        let locked_count = self.open_tabs.iter().take_while(|t| t.is_locked).count();
+        let insert_idx = (idx + 1).max(locked_count).min(self.open_tabs.len());
         self.open_tabs.insert(insert_idx, cloned_tab);
         self.active_tab_idx = Some(insert_idx);
+        self.scroll_active_tab_into_view();
         self.persist_state();
         self.load_active_tab_if_needed(cx);
         cx.notify();
     }
 
     pub fn reorder_tabs(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
-        let next_active = reorder_tabs_vec(&mut self.open_tabs, self.active_tab_idx, from, to);
+        let clamped_to = clamp_reorder_destination(&self.open_tabs, from, to, |t| t.is_locked);
+        let next_active = reorder_tabs_vec(&mut self.open_tabs, self.active_tab_idx, from, clamped_to);
         self.active_tab_idx = next_active;
+        self.scroll_active_tab_into_view();
         self.persist_state();
         cx.notify();
     }
@@ -730,7 +1156,39 @@ impl PinterestApp {
         if keep_idx >= self.open_tabs.len() {
             return;
         }
-        self.active_tab_idx = retain_only_tab_idx(&mut self.open_tabs, keep_idx);
+        let mut closed = Vec::new();
+        for (idx, tab) in self.open_tabs.iter().enumerate() {
+            if idx != keep_idx && !tab.is_locked {
+                closed.push((idx, tab.clone()));
+            }
+        }
+        self.record_closed_tabs(closed);
+        self.active_tab_idx =
+            retain_tab_idx_preserving_locked(&mut self.open_tabs, keep_idx, |t| t.is_locked);
+        self.sync_feed_selection_with_active_tab();
+        self.scroll_active_tab_into_view();
+        self.persist_state();
+        self.load_active_tab_if_needed(cx);
+        cx.notify();
+    }
+
+    pub fn close_tabs_to_left(&mut self, pivot_idx: usize, cx: &mut Context<Self>) {
+        if pivot_idx >= self.open_tabs.len() || pivot_idx == 0 {
+            return;
+        }
+        let mut closed = Vec::new();
+        for (idx, tab) in self.open_tabs.iter().enumerate() {
+            if idx < pivot_idx && !tab.is_locked {
+                closed.push((idx, tab.clone()));
+            }
+        }
+        self.record_closed_tabs(closed);
+        self.active_tab_idx =
+            close_tabs_to_left_vec(&mut self.open_tabs, self.active_tab_idx, pivot_idx, |t| {
+                t.is_locked
+            });
+        self.sync_feed_selection_with_active_tab();
+        self.scroll_active_tab_into_view();
         self.persist_state();
         self.load_active_tab_if_needed(cx);
         cx.notify();
@@ -740,17 +1198,118 @@ impl PinterestApp {
         if pivot_idx >= self.open_tabs.len() {
             return;
         }
-        self.active_tab_idx = close_tabs_to_right_vec(&mut self.open_tabs, self.active_tab_idx, pivot_idx);
+        let mut closed = Vec::new();
+        for (idx, tab) in self.open_tabs.iter().enumerate() {
+            if idx > pivot_idx && !tab.is_locked {
+                closed.push((idx, tab.clone()));
+            }
+        }
+        self.record_closed_tabs(closed);
+        self.active_tab_idx = close_tabs_to_right_preserving_locked(
+            &mut self.open_tabs,
+            self.active_tab_idx,
+            pivot_idx,
+            |t| t.is_locked,
+        );
+        self.sync_feed_selection_with_active_tab();
+        self.scroll_active_tab_into_view();
+        self.persist_state();
+        self.load_active_tab_if_needed(cx);
+        cx.notify();
+    }
+
+    pub fn close_duplicate_tabs(&mut self, cx: &mut Context<Self>) {
+        let mut seen = HashSet::new();
+        let mut closed = Vec::new();
+        for (idx, tab) in self.open_tabs.iter().enumerate() {
+            if !seen.insert(tab.pin.id.clone()) {
+                closed.push((idx, tab.clone()));
+            }
+        }
+        if closed.is_empty() {
+            return;
+        }
+        self.record_closed_tabs(closed);
+        self.active_tab_idx =
+            close_duplicate_tabs_vec(&mut self.open_tabs, self.active_tab_idx, |t| t.pin.id.as_str());
+        self.sync_feed_selection_with_active_tab();
+        self.scroll_active_tab_into_view();
         self.persist_state();
         self.load_active_tab_if_needed(cx);
         cx.notify();
     }
 
     pub fn close_all_tabs(&mut self, cx: &mut Context<Self>) {
-        self.open_tabs.clear();
-        self.active_tab_idx = None;
+        let unlocked_closed: Vec<(usize, OpenPinTab)> = self
+            .open_tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| !t.is_locked)
+            .map(|(idx, t)| (idx, t.clone()))
+            .collect();
+        self.record_closed_tabs(unlocked_closed);
+        self.open_tabs.retain(|t| t.is_locked);
+        self.active_tab_idx = if self.open_tabs.is_empty() {
+            None
+        } else {
+            Some(0)
+        };
+        self.sync_feed_selection_with_active_tab();
+        self.scroll_active_tab_into_view();
         self.persist_state();
+        self.load_active_tab_if_needed(cx);
         cx.notify();
+    }
+
+    pub fn reopen_closed_tab(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = self.closed_tabs.pop() else {
+            return;
+        };
+        if let Some(existing_idx) = self
+            .open_tabs
+            .iter()
+            .position(|t| t.pin.id == entry.pin.id)
+        {
+            self.set_active_tab(existing_idx, cx);
+            return;
+        }
+        let tab = self.build_restored_tab(
+            SavedTabState {
+                pin: entry.pin,
+                is_preview: false,
+                is_board_pin: entry.is_board_pin,
+                is_locked: entry.is_locked,
+                zoom: entry.zoom,
+                pan_x: entry.pan_x,
+                pan_y: entry.pan_y,
+            },
+            cx,
+        );
+        let insert_idx = locked_boundary_insert_index(
+            &self.open_tabs,
+            entry.original_index,
+            entry.is_locked,
+            |t| t.is_locked,
+        );
+        self.open_tabs.insert(insert_idx, tab);
+        self.set_active_tab(insert_idx, cx);
+    }
+
+    pub fn purge_tabs_for_deleted_pin(&mut self, pin_id: &str, cx: &mut Context<Self>) {
+        let mut removed = false;
+        while let Some(pos) = self.open_tabs.iter().position(|t| t.pin.id == pin_id) {
+            self.open_tabs.remove(pos);
+            self.active_tab_idx = next_active_tab_after_close(self.open_tabs.len(), pos);
+            removed = true;
+        }
+        self.closed_tabs.retain(|e| e.pin.id != pin_id);
+        if removed {
+            self.sync_feed_selection_with_active_tab();
+            self.scroll_active_tab_into_view();
+            self.persist_state();
+            self.load_active_tab_if_needed(cx);
+            cx.notify();
+        }
     }
 
     pub fn open_pin_in_tab(
@@ -771,30 +1330,71 @@ impl PinterestApp {
         mode: TabOpenMode,
         cx: &mut Context<Self>,
     ) {
-        if mode == TabOpenMode::Preview {
-            // Если закреплённый таб с таким же пином уже открыт — переключаемся на него,
-            // не затирая отдельный preview-таб.
-            if let Some(pos) = self
-                .open_tabs
-                .iter()
-                .position(|t| !t.is_preview && t.pin.id == pin.id)
-            {
-                if is_board_pin {
-                    self.open_tabs[pos].is_board_pin = true;
-                }
-                self.set_active_tab(pos, cx);
-                return;
-            }
-        }
-
-        let metas: Vec<TabMetaState> = self
+        let lookup: Vec<TabLookupMeta<'_>> = self
             .open_tabs
             .iter()
-            .map(|t| TabMetaState {
+            .map(|t| TabLookupMeta {
+                pin_id: t.pin.id.as_str(),
                 is_preview: t.is_preview,
+                is_locked: t.is_locked,
             })
             .collect();
-        let action = resolve_tab_open_action(&metas, mode);
+        let decision = resolve_pin_open_decision(&lookup, &pin.id, mode);
+
+        match decision {
+            PinTabAction::FocusExisting(pos) => {
+                if is_board_pin && !self.open_tabs[pos].is_board_pin {
+                    self.open_tabs[pos].is_board_pin = true;
+                    if let Some(promoted_preview) =
+                        self.cache.promote_image_to_board_pins(&pin.preview_url)
+                    {
+                        self.open_tabs[pos].preview_path = Some(promoted_preview);
+                    }
+                    if let Some(promoted_orig) =
+                        self.cache.promote_image_to_board_pins(&pin.orig_url)
+                    {
+                        self.open_tabs[pos].orig_path = Some(promoted_orig);
+                    }
+                    self.persist_state();
+                }
+                if mode.should_activate() || self.active_tab_idx.is_none() {
+                    self.set_active_tab(pos, cx);
+                } else {
+                    cx.notify();
+                }
+                return;
+            }
+            PinTabAction::PromotePreviewAt(pos) => {
+                self.open_tabs[pos].is_preview = false;
+                if is_board_pin && !self.open_tabs[pos].is_board_pin {
+                    self.open_tabs[pos].is_board_pin = true;
+                    if let Some(promoted_preview) =
+                        self.cache.promote_image_to_board_pins(&pin.preview_url)
+                    {
+                        self.open_tabs[pos].preview_path = Some(promoted_preview);
+                    }
+                    if let Some(promoted_orig) =
+                        self.cache.promote_image_to_board_pins(&pin.orig_url)
+                    {
+                        self.open_tabs[pos].orig_path = Some(promoted_orig);
+                    }
+                }
+                if mode.should_activate() || self.active_tab_idx.is_none() {
+                    self.set_active_tab(pos, cx);
+                } else {
+                    self.persist_state();
+                    cx.notify();
+                }
+                return;
+            }
+            PinTabAction::ReplacePreviewAt(_) | PinTabAction::AppendNew { .. } => {}
+        }
+
+        let action = match decision {
+            PinTabAction::ReplacePreviewAt(idx) => OpenTabAction::ReplacePreviewAt(idx),
+            PinTabAction::AppendNew { is_preview } => OpenTabAction::AppendNew { is_preview },
+            PinTabAction::FocusExisting(_) | PinTabAction::PromotePreviewAt(_) => unreachable!(),
+        };
 
         let orig_bucket = if is_board_pin {
             CacheBucket::BoardPins
@@ -843,12 +1443,16 @@ impl PinterestApp {
                 .resizable(false)
         });
 
+        let locked_count = self.open_tabs.iter().take_while(|t| t.is_locked).count();
+        let should_fetch_recs_now = mode.should_activate() || self.active_tab_idx.is_none();
+
         let tab_idx = match action {
             OpenTabAction::ReplacePreviewAt(replace_idx) => {
                 let new_tab = OpenPinTab {
                     pin: pin.clone(),
                     is_preview: true,
                     is_board_pin,
+                    is_locked: false,
                     preview_path,
                     orig_path: initial_orig_path,
                     image_size: initial_size,
@@ -867,17 +1471,18 @@ impl PinterestApp {
                     recs_scroll_handle: ScrollHandle::new(),
                     rec_bookmark: None,
                     rec_source: PinRecsSource::RelatedPinFeed,
-                    is_loading_recs: true,
+                    is_loading_recs: should_fetch_recs_now,
                     recs_error: None,
                 };
                 self.open_tabs[replace_idx] = new_tab;
                 replace_idx
             }
             OpenTabAction::AppendNew { is_preview } => {
-                self.open_tabs.push(OpenPinTab {
+                let new_tab = OpenPinTab {
                     pin: pin.clone(),
                     is_preview,
                     is_board_pin,
+                    is_locked: false,
                     preview_path,
                     orig_path: initial_orig_path,
                     image_size: initial_size,
@@ -896,13 +1501,19 @@ impl PinterestApp {
                     recs_scroll_handle: ScrollHandle::new(),
                     rec_bookmark: None,
                     rec_source: PinRecsSource::RelatedPinFeed,
-                    is_loading_recs: true,
+                    is_loading_recs: should_fetch_recs_now,
                     recs_error: None,
-                });
-                self.open_tabs.len() - 1
+                };
+                let insert_pos = self.open_tabs.len().max(locked_count);
+                self.open_tabs.insert(insert_pos, new_tab);
+                insert_pos
             }
         };
         self.active_tab_idx = next_active_tab_after_open(self.active_tab_idx, tab_idx, mode);
+        if mode.should_activate() || self.open_tabs.len() == 1 {
+            self.sync_feed_selection_with_active_tab();
+            self.scroll_active_tab_into_view();
+        }
         self.persist_state();
         cx.notify();
 
@@ -964,54 +1575,56 @@ impl PinterestApp {
             .detach();
         }
 
-        cx.spawn(async move |this, cx| {
-            let recs_res = rt
-                .spawn(async move {
-                    let (pins, bm, source) = client
-                        .pin_recommendations_initial(&pin_for_recs, PIN_RECS_PAGE_SIZE)
-                        .await?;
-                    let items = client.download_pin_previews(pins).await;
-                    Ok::<_, anyhow::Error>((items, bm, source))
-                })
-                .await;
+        if should_fetch_recs_now {
+            cx.spawn(async move |this, cx| {
+                let recs_res = rt
+                    .spawn(async move {
+                        let (pins, bm, source) = client
+                            .pin_recommendations_initial(&pin_for_recs, PIN_RECS_PAGE_SIZE)
+                            .await?;
+                        let items = client.download_pin_previews(pins).await;
+                        Ok::<_, anyhow::Error>((items, bm, source))
+                    })
+                    .await;
 
-            let _ = this.update(cx, |state, cx| {
-                match recs_res {
-                    Ok(Ok((items, bm, source))) => {
-                        for t in state.open_tabs.iter_mut().filter(|t| t.pin.id == pin_id_recs) {
-                            t.is_loading_recs = false;
-                            t.recommendations = items.clone();
-                            t.rec_bookmark = bm.clone();
-                            t.rec_source = source.clone();
-                            t.recs_error = None;
-                            let areas = build_recs_grid_areas_for_panel_width(
-                                &t.recommendations,
-                                state.recs_panel_width,
-                            );
-                            t.recs_grid_state.update(cx, |grid, cx| {
-                                grid.set_areas(areas, cx);
-                            });
+                let _ = this.update(cx, |state, cx| {
+                    match recs_res {
+                        Ok(Ok((items, bm, source))) => {
+                            for t in state.open_tabs.iter_mut().filter(|t| t.pin.id == pin_id_recs) {
+                                t.is_loading_recs = false;
+                                t.recommendations = items.clone();
+                                t.rec_bookmark = bm.clone();
+                                t.rec_source = source.clone();
+                                t.recs_error = None;
+                                let areas = build_recs_grid_areas_for_panel_width(
+                                    &t.recommendations,
+                                    state.recs_panel_width,
+                                );
+                                t.recs_grid_state.update(cx, |grid, cx| {
+                                    grid.set_areas(areas, cx);
+                                });
+                            }
+                        }
+                        Ok(Err(e)) => {
+                            let msg = e.to_string();
+                            for t in state.open_tabs.iter_mut().filter(|t| t.pin.id == pin_id_recs) {
+                                t.is_loading_recs = false;
+                                t.recs_error = Some(msg.clone());
+                            }
+                        }
+                        Err(e) => {
+                            let msg = format!("Сбой задачи: {}", e);
+                            for t in state.open_tabs.iter_mut().filter(|t| t.pin.id == pin_id_recs) {
+                                t.is_loading_recs = false;
+                                t.recs_error = Some(msg.clone());
+                            }
                         }
                     }
-                    Ok(Err(e)) => {
-                        let msg = e.to_string();
-                        for t in state.open_tabs.iter_mut().filter(|t| t.pin.id == pin_id_recs) {
-                            t.is_loading_recs = false;
-                            t.recs_error = Some(msg.clone());
-                        }
-                    }
-                    Err(e) => {
-                        let msg = format!("Сбой задачи: {}", e);
-                        for t in state.open_tabs.iter_mut().filter(|t| t.pin.id == pin_id_recs) {
-                            t.is_loading_recs = false;
-                            t.recs_error = Some(msg.clone());
-                        }
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 
     pub fn refresh_active_tab_recs(&mut self, cx: &mut Context<Self>) {
@@ -1180,33 +1793,36 @@ impl PinterestApp {
             compute_next_zoom(old_target, delta, None)
         };
 
-        tab.target_zoom = next_target;
+        if let Some(tab) = self.open_tabs.get_mut(idx) {
+            tab.target_zoom = next_target;
 
-        if next_target <= 1.01 {
-            tab.target_pan_x = 0.0;
-            tab.target_pan_y = 0.0;
-            tab.drag_anchor = None;
-        } else {
-            let (vw, vh) = viewport
-                .filter(|(w, h)| *w > 0.0 && *h > 0.0)
-                .unwrap_or((VIEWPORT_WIDTH, VIEWPORT_HEIGHT));
-            let base_w = crate::ui::dock_panels::editor_base_image_width(Some(vw));
-            let (next_px, next_py) = compute_focal_pan_after_zoom(
-                old_target,
-                next_target,
-                tab.target_pan_x,
-                tab.target_pan_y,
-                cursor_local,
-                tab.image_size,
-                vw,
-                vh,
-                base_w,
-            );
-            tab.target_pan_x = next_px;
-            tab.target_pan_y = next_py;
+            if next_target <= 1.01 {
+                tab.target_pan_x = 0.0;
+                tab.target_pan_y = 0.0;
+                tab.drag_anchor = None;
+            } else {
+                let (vw, vh) = viewport
+                    .filter(|(w, h)| *w > 0.0 && *h > 0.0)
+                    .unwrap_or((VIEWPORT_WIDTH, VIEWPORT_HEIGHT));
+                let base_w = crate::ui::dock_panels::editor_base_image_width(Some(vw));
+                let (next_px, next_py) = compute_focal_pan_after_zoom(
+                    old_target,
+                    next_target,
+                    tab.target_pan_x,
+                    tab.target_pan_y,
+                    cursor_local,
+                    tab.image_size,
+                    vw,
+                    vh,
+                    base_w,
+                );
+                tab.target_pan_x = next_px;
+                tab.target_pan_y = next_py;
+            }
+
+            tab.zoom_anim_last_tick_ms = Some(now_millis());
         }
-
-        tab.zoom_anim_last_tick_ms = Some(now_millis());
+        self.persist_state();
         cx.notify();
     }
 
@@ -1288,10 +1904,12 @@ impl PinterestApp {
     }
 
     pub fn end_image_pan(&mut self, cx: &mut Context<Self>) {
-        let Some(idx) = self.active_tab_idx else { return };
-        let Some(tab) = self.open_tabs.get_mut(idx) else { return };
-        if tab.drag_anchor.is_some() {
-            tab.drag_anchor = None;
+        let had_drag = self
+            .active_tab_idx
+            .and_then(|idx| self.open_tabs.get_mut(idx))
+            .is_some_and(|tab| tab.drag_anchor.take().is_some());
+        if had_drag {
+            self.persist_state();
             cx.notify();
         }
     }
@@ -1300,11 +1918,24 @@ impl PinterestApp {
         if idx >= self.open_tabs.len() {
             return;
         }
-        self.open_tabs.remove(idx);
+        let removed = self.open_tabs.remove(idx);
+        self.record_closed_tabs([(idx, removed)]);
         self.active_tab_idx = next_active_tab_after_close(self.open_tabs.len(), idx);
+        self.sync_feed_selection_with_active_tab();
+        self.scroll_active_tab_into_view();
         self.persist_state();
         self.load_active_tab_if_needed(cx);
         cx.notify();
+    }
+
+    pub fn close_active_tab_by_shortcut(&mut self, cx: &mut Context<Self>) {
+        let Some(idx) = self.active_tab_idx else {
+            return;
+        };
+        if self.open_tabs.get(idx).is_some_and(|t| t.is_locked) {
+            return;
+        }
+        self.close_tab(idx, cx);
     }
 
     pub fn update_recs_panel_width(&mut self, measured_width: f32, cx: &mut Context<Self>) {

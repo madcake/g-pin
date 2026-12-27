@@ -136,16 +136,52 @@ pub enum PinRecsSource {
     SearchFallback(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedTabState {
+    pub pin: PinData,
+    #[serde(default)]
+    pub is_preview: bool,
+    #[serde(default)]
+    pub is_board_pin: bool,
+    #[serde(default)]
+    pub is_locked: bool,
+    #[serde(default = "default_saved_zoom")]
+    pub zoom: f32,
+    #[serde(default)]
+    pub pan_x: f32,
+    #[serde(default)]
+    pub pan_y: f32,
+}
+
+fn default_saved_zoom() -> f32 {
+    1.0
+}
+
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct SavedAppState {
     #[serde(default)]
     pub selected_board_id: Option<String>,
     #[serde(default)]
     pub open_pins: Vec<PinData>,
     #[serde(default)]
+    pub open_tabs: Vec<SavedTabState>,
+    #[serde(default)]
     pub active_pin_id: Option<String>,
     #[serde(default)]
+    pub active_tab_idx: Option<usize>,
+    #[serde(default)]
     pub last_save_dir: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClosedTabEntry {
+    pub pin: PinData,
+    pub is_board_pin: bool,
+    pub is_locked: bool,
+    pub original_index: usize,
+    pub zoom: f32,
+    pub pan_x: f32,
+    pub pan_y: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -153,6 +189,7 @@ pub struct OpenPinTab {
     pub pin: PinData,
     pub is_preview: bool,
     pub is_board_pin: bool,
+    pub is_locked: bool,
     pub preview_path: Option<PathBuf>,
     pub orig_path: Option<PathBuf>,
     pub image_size: Option<(u32, u32)>,

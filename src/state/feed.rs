@@ -810,6 +810,19 @@ impl PinterestApp {
                         state.cache_offset = next_cursor.cache_offset;
                         state.feed_cache_exhausted = next_cursor.cache_exhausted;
                         state.has_more = has_more;
+                        if let Some(active_pin_id) = state
+                            .active_tab_idx
+                            .and_then(|idx| state.open_tabs.get(idx))
+                            .map(|t| t.pin.id.as_str())
+                        {
+                            if let Some(feed_idx) = state
+                                .feed_items
+                                .iter()
+                                .position(|e| e.pin.id == active_pin_id)
+                            {
+                                state.selected_feed_idx = Some(feed_idx);
+                            }
+                        }
                         if !keep_sticky {
                             let msg = if state.feed_items.is_empty() && !has_more {
                                 format!("Пинов не найдено: {}", load_label)

@@ -346,9 +346,7 @@ impl PinterestApp {
                     } else {
                         s.set_status(feedback.message.clone());
                     }
-                    while let Some(pos) = s.open_tabs.iter().position(|t| t.pin.id == pin_id) {
-                        s.close_tab(pos, cx);
-                    }
+                    s.purge_tabs_for_deleted_pin(&pin_id, cx);
                     if will_top_up {
                         let (_, next_selected) = remove_pin_from_feed_items(
                             &mut s.feed_items,

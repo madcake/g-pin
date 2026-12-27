@@ -6,8 +6,8 @@ pub mod tabs;
 use crate::api::PinterestClient;
 use crate::cache::AppCache;
 use crate::models::{
-    Board, BoardSection, BoardSelectionTarget, BoardsSidebarTab, FeedType, FollowedUser,
-    OpenPinTab, SavedAppState,
+    Board, BoardSection, BoardSelectionTarget, BoardsSidebarTab, ClosedTabEntry, FeedType,
+    FollowedUser, OpenPinTab, SavedAppState, SavedTabState,
 };
 use crate::ui::add_pin_modal::AddPinForm;
 use crate::ui::boards_list::BoardsListDelegate;
@@ -33,8 +33,18 @@ actions!(
         MoveDown,
         CloseTab,
         CloseAllTabs,
+        ReopenClosedTab,
         NextTab,
         PrevTab,
+        SelectTab1,
+        SelectTab2,
+        SelectTab3,
+        SelectTab4,
+        SelectTab5,
+        SelectTab6,
+        SelectTab7,
+        SelectTab8,
+        SelectTabLast,
         RefreshBoard,
         EscapePressed,
         Quit
@@ -143,6 +153,7 @@ pub struct PinterestApp {
     pub delete_feedback: Option<DeletePinFeedback>,
     pub open_tabs: Vec<OpenPinTab>,
     pub active_tab_idx: Option<usize>,
+    pub closed_tabs: Vec<ClosedTabEntry>,
     pub tab_bar_scroll: ScrollHandle,
 
     // Модальное окно добавления пина
@@ -160,13 +171,27 @@ pub fn build_saved_app_state(
     last_save_dir: Option<PathBuf>,
 ) -> SavedAppState {
     let open_pins = open_tabs.iter().map(|t| t.pin.clone()).collect();
+    let saved_tabs = open_tabs
+        .iter()
+        .map(|t| SavedTabState {
+            pin: t.pin.clone(),
+            is_preview: t.is_preview,
+            is_board_pin: t.is_board_pin,
+            is_locked: t.is_locked,
+            zoom: t.target_zoom,
+            pan_x: t.target_pan_x,
+            pan_y: t.target_pan_y,
+        })
+        .collect();
     let active_pin_id = active_tab_idx
         .and_then(|idx| open_tabs.get(idx))
         .map(|t| t.pin.id.clone());
     SavedAppState {
         selected_board_id,
         open_pins,
+        open_tabs: saved_tabs,
         active_pin_id,
+        active_tab_idx,
         last_save_dir,
     }
 }
@@ -330,15 +355,18 @@ impl PinterestApp {
             delete_feedback: None,
             open_tabs: Vec::new(),
             active_tab_idx: None,
+            closed_tabs: Vec::new(),
             tab_bar_scroll: ScrollHandle::new(),
             show_add_modal: false,
             add_form,
             last_save_dir: AppCache::normalize_existing_dir(persisted.last_save_dir.as_deref()),
         };
 
-        if !persisted.open_pins.is_empty() {
-            app.restore_open_pins(
+        if !persisted.open_tabs.is_empty() || !persisted.open_pins.is_empty() {
+            app.restore_open_tabs(
+                persisted.open_tabs,
                 persisted.open_pins,
+                persisted.active_tab_idx,
                 persisted.active_pin_id.as_deref(),
                 cx,
             );
