@@ -4,7 +4,7 @@ use gpui_kit::component::dock::{
 };
 use gpui_kit::{Bounds, px, point, size};
 use gpin::cache::AppCache;
-use gpin::state::tabs::{compute_clamped_pan, compute_clamped_pan_in_viewport};
+use gpin::state::tabs::{compute_clamped_pan, compute_clamped_pan_in_viewport, fit_image_size};
 use gpin::models::BoardsSidebarTab;
 use gpin::ui::dock_panels::{
     CENTER_MIN_HEIGHT, CENTER_MIN_WIDTH, DEFAULT_BOTTOM_DOCK_HEIGHT, DEFAULT_FEED_PANEL_WIDTH,
@@ -13,7 +13,7 @@ use gpin::ui::dock_panels::{
     RIGHT_DOCK_MIN_WIDTH, WORKSPACE_DOCK_SPECS, WORKSPACE_DOCK_VERSION,
     WORKSPACE_WINDOW_MIN_HEIGHT, WORKSPACE_WINDOW_MIN_WIDTH, boards_panel_title,
     boards_panel_title_for_tab, clamp_split_sizes_to_mins, clamp_workspace_dock_state,
-    default_workspace_dock_state, editor_base_image_width, editor_panel_title,
+    default_workspace_dock_state, editor_panel_title,
     extract_restored_panel_widths, min_width_for_panel, min_width_for_panel_state,
     pin_details_panel_title, recommendations_panel_title, should_update_feed_panel_width,
     validate_workspace_dock_state,
@@ -134,14 +134,12 @@ fn feed_width_tracking_and_editor_viewport_zoom_helpers_behave_accurately() {
     assert!(should_update_feed_panel_width(380.0, 385.0));
     assert!(should_update_feed_panel_width(380.0, 320.0));
 
-    // Базовая ширина изображения в центральном editor-окне масштабируется с порогом 460px
-    assert_eq!(editor_base_image_width(None), 620.0);
-    assert_eq!(editor_base_image_width(Some(0.0)), 620.0);
-    assert_eq!(editor_base_image_width(Some(400.0)), 460.0);
-    assert!((editor_base_image_width(Some(1000.0)) - 920.0).abs() < 0.01);
+    // Единый Fit масштабирует изображение в центр viewport с сохранением пропорций
+    assert_eq!(fit_image_size(800.0, 600.0, Some((1000, 1000))), (600.0, 600.0));
+    assert_eq!(fit_image_size(400.0, 600.0, Some((1000, 1000))), (400.0, 400.0));
 
-    // Ограничение панорамирования внутри широкого и высокого центрального viewport
-    let pan_zero = compute_clamped_pan_in_viewport(1.0, Some((1200, 1200)), -150.0, -150.0, 800.0, 600.0, 736.0);
+    // Ограничение панорамирования внутри центрального viewport (смещение от центра)
+    let pan_zero = compute_clamped_pan_in_viewport(1.0, Some((1200, 1200)), -150.0, -150.0, 800.0, 600.0);
     assert_eq!(pan_zero, (0.0, 0.0));
 
     let (px_clamped, py_clamped) = compute_clamped_pan_in_viewport(
@@ -151,16 +149,15 @@ fn feed_width_tracking_and_editor_viewport_zoom_helpers_behave_accurately() {
         100.0,
         800.0,
         600.0,
-        736.0,
     );
-    // rendered_w = 1472, viewport = 800 -> min_x = -672
-    assert_eq!(px_clamped, -672.0);
-    assert_eq!(py_clamped, 0.0);
+    // rendered = 1200x1200, viewport = 800x600 -> max_x = 200, max_y = 300
+    assert_eq!(px_clamped, -200.0);
+    assert_eq!(py_clamped, 100.0);
 
-    // Fallback compute_clamped_pan сохраняет прежнее поведение
+    // Fallback compute_clamped_pan использует размер 620x540
     assert_eq!(
         compute_clamped_pan(2.0, Some((1000, 1000)), -999.0, -999.0),
-        (-424.0, -380.0)
+        (-230.0, -270.0)
     );
 }
 

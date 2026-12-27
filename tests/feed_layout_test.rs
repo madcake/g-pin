@@ -1,8 +1,9 @@
 use gpui_kit::{px, size};
 use gpin::models::PinData;
 use gpin::ui::feed_delegate::{
-    CARD_GAP, CARD_MARGIN_V, CARD_PADDING_H, CARD_PADDING_V, DEFAULT_IMAGE_HEIGHT,
-    FeedItemEntry, LOADING_CARD_HEIGHT, TITLE_HEIGHT, compute_feed_item_sizes,
+    CARD_BORDER_V, CARD_GAP, CARD_MARGIN_V, CARD_PADDING_H, CARD_PADDING_V,
+    DEFAULT_IMAGE_HEIGHT, FeedItemEntry, LOADING_CARD_HEIGHT, TITLE_HEIGHT,
+    TITLE_LINE_HEIGHT_PX, TITLE_MAX_LINES, compute_feed_item_sizes,
 };
 use std::path::PathBuf;
 
@@ -84,8 +85,17 @@ fn feed_item_entry_handles_missing_and_invalid_image_files_gracefully() {
     assert_eq!(entry_corrupt.image_dims, None);
     assert_eq!(
         entry_corrupt.card_height_for_width(368.0),
-        CARD_PADDING_V + DEFAULT_IMAGE_HEIGHT + CARD_GAP + TITLE_HEIGHT + CARD_MARGIN_V
+        CARD_PADDING_V
+            + CARD_BORDER_V
+            + DEFAULT_IMAGE_HEIGHT
+            + CARD_GAP
+            + TITLE_HEIGHT
+            + CARD_MARGIN_V
     );
+    const {
+        assert!(TITLE_HEIGHT >= TITLE_LINE_HEIGHT_PX * TITLE_MAX_LINES as f32);
+        assert!(TITLE_LINE_HEIGHT_PX >= 18.0);
+    }
     let _ = std::fs::remove_file(corrupt);
 }
 

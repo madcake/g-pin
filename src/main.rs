@@ -19,45 +19,7 @@ fn main() {
             gpui_kit::init(cx);
             apply_macos_dock_icon(APP_ICON_PNG);
 
-            cx.bind_keys([
-                KeyBinding::new("cmd-q", Quit, None),
-                KeyBinding::new("ctrl-q", Quit, None),
-                KeyBinding::new("down", MoveDown, Some("PinterestViewer")),
-                KeyBinding::new("up", MoveUp, Some("PinterestViewer")),
-                KeyBinding::new("cmd-w", CloseTab, Some("PinterestViewer")),
-                KeyBinding::new("ctrl-w", CloseTab, Some("PinterestViewer")),
-                KeyBinding::new("cmd-shift-w", CloseAllTabs, Some("PinterestViewer")),
-                KeyBinding::new("ctrl-shift-w", CloseAllTabs, Some("PinterestViewer")),
-                KeyBinding::new("cmd-shift-t", ReopenClosedTab, Some("PinterestViewer")),
-                KeyBinding::new("ctrl-shift-t", ReopenClosedTab, Some("PinterestViewer")),
-                KeyBinding::new("ctrl-tab", NextTab, Some("PinterestViewer")),
-                KeyBinding::new("cmd-shift-]", NextTab, Some("PinterestViewer")),
-                KeyBinding::new("cmd-alt-right", NextTab, Some("PinterestViewer")),
-                KeyBinding::new("ctrl-shift-tab", PrevTab, Some("PinterestViewer")),
-                KeyBinding::new("cmd-shift-[", PrevTab, Some("PinterestViewer")),
-                KeyBinding::new("cmd-alt-left", PrevTab, Some("PinterestViewer")),
-                KeyBinding::new("cmd-1", SelectTab1, Some("PinterestViewer")),
-                KeyBinding::new("ctrl-1", SelectTab1, Some("PinterestViewer")),
-                KeyBinding::new("cmd-2", SelectTab2, Some("PinterestViewer")),
-                KeyBinding::new("ctrl-2", SelectTab2, Some("PinterestViewer")),
-                KeyBinding::new("cmd-3", SelectTab3, Some("PinterestViewer")),
-                KeyBinding::new("ctrl-3", SelectTab3, Some("PinterestViewer")),
-                KeyBinding::new("cmd-4", SelectTab4, Some("PinterestViewer")),
-                KeyBinding::new("ctrl-4", SelectTab4, Some("PinterestViewer")),
-                KeyBinding::new("cmd-5", SelectTab5, Some("PinterestViewer")),
-                KeyBinding::new("ctrl-5", SelectTab5, Some("PinterestViewer")),
-                KeyBinding::new("cmd-6", SelectTab6, Some("PinterestViewer")),
-                KeyBinding::new("ctrl-6", SelectTab6, Some("PinterestViewer")),
-                KeyBinding::new("cmd-7", SelectTab7, Some("PinterestViewer")),
-                KeyBinding::new("ctrl-7", SelectTab7, Some("PinterestViewer")),
-                KeyBinding::new("cmd-8", SelectTab8, Some("PinterestViewer")),
-                KeyBinding::new("ctrl-8", SelectTab8, Some("PinterestViewer")),
-                KeyBinding::new("cmd-9", SelectTabLast, Some("PinterestViewer")),
-                KeyBinding::new("ctrl-9", SelectTabLast, Some("PinterestViewer")),
-                KeyBinding::new("cmd-r", RefreshBoard, Some("PinterestViewer")),
-                KeyBinding::new("f5", RefreshBoard, Some("PinterestViewer")),
-                KeyBinding::new("escape", EscapePressed, Some("PinterestViewer")),
-            ]);
+            cx.bind_keys(pinterest_viewer_keybindings());
 
             let bounds = Bounds::centered(None, size(px(1400.0), px(900.0)), cx);
             gpui_kit::open_window(

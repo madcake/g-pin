@@ -291,16 +291,10 @@ pub fn should_update_recs_panel_width(current_width: f32, measured_width: f32) -
     measured_width > 120.0 && (current_width - measured_width).abs() > 4.0
 }
 
-pub fn editor_base_image_width(viewport_width: Option<f32>) -> f32 {
-    match viewport_width {
-        Some(w) if w > 0.0 => (w * 0.92).max(460.0),
-        _ => 620.0,
-    }
-}
-
 struct WorkspaceDockAppContext {
     active_build_app: Option<Entity<PinterestApp>>,
     weak_app: WeakEntity<PinterestApp>,
+    zoom_redraw_token: Entity<u64>,
 }
 
 impl Global for WorkspaceDockAppContext {}
@@ -310,6 +304,15 @@ fn resolve_workspace_app(cx: &App) -> Option<Entity<PinterestApp>> {
     ctx.active_build_app
         .clone()
         .or_else(|| ctx.weak_app.upgrade())
+}
+
+fn resolve_workspace_app_and_zoom_token(cx: &App) -> Option<(Entity<PinterestApp>, Entity<u64>)> {
+    let ctx = cx.try_global::<WorkspaceDockAppContext>()?;
+    let app = ctx
+        .active_build_app
+        .clone()
+        .or_else(|| ctx.weak_app.upgrade())?;
+    Some((app, ctx.zoom_redraw_token.clone()))
 }
 
 fn tabs_panel_state(panel_name: &str) -> PanelState {
@@ -495,10 +498,15 @@ pub fn extract_restored_panel_widths(state: &DockAreaState) -> (Option<f32>, Opt
     (feed_width, recs_width)
 }
 
-pub fn register_workspace_panels(app: Entity<PinterestApp>, cx: &mut App) {
+pub fn register_workspace_panels(
+    app: Entity<PinterestApp>,
+    zoom_redraw_token: Entity<u64>,
+    cx: &mut App,
+) {
     cx.set_global(WorkspaceDockAppContext {
         active_build_app: Some(app.clone()),
         weak_app: app.downgrade(),
+        zoom_redraw_token,
     });
 
     register_panel(cx, "BoardsPanel", |_, _, cx| {
@@ -510,8 +518,9 @@ pub fn register_workspace_panels(app: Entity<PinterestApp>, cx: &mut App) {
         panel_handle(cx.new(|cx| FeedPanel::new(app, cx))) as Arc<dyn BasePanelView>
     });
     register_panel(cx, "EditorPanel", |_, _, cx| {
-        let app = resolve_workspace_app(cx).expect("WorkspaceDockAppContext missing for EditorPanel");
-        panel_handle(cx.new(|cx| EditorPanel::new(app, cx))) as Arc<dyn BasePanelView>
+        let (app, zoom_token) = resolve_workspace_app_and_zoom_token(cx)
+            .expect("WorkspaceDockAppContext missing for EditorPanel");
+        panel_handle(cx.new(|cx| EditorPanel::new(app, zoom_token, cx))) as Arc<dyn BasePanelView>
     });
     register_panel(cx, "PinDetailsPanel", |_, _, cx| {
         let app =
@@ -528,12 +537,13 @@ pub fn register_workspace_panels(app: Entity<PinterestApp>, cx: &mut App) {
 fn apply_default_workspace_dock(
     dock_area: &Entity<DockArea>,
     app: Entity<PinterestApp>,
+    zoom_redraw_token: Entity<u64>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let boards_panel = cx.new(|cx| BoardsPanel::new(app.clone(), cx));
     let feed_panel = cx.new(|cx| FeedPanel::new(app.clone(), cx));
-    let editor_panel = cx.new(|cx| EditorPanel::new(app.clone(), cx));
+    let editor_panel = cx.new(|cx| EditorPanel::new(app.clone(), zoom_redraw_token, cx));
     let details_panel = cx.new(|cx| PinDetailsPanel::new(app.clone(), cx));
     let recs_panel = cx.new(|cx| RecommendationsPanel::new(app, cx));
 
@@ -592,14 +602,16 @@ fn apply_default_workspace_dock(
 
 pub fn build_workspace_dock(
     app: Entity<PinterestApp>,
+    zoom_redraw_token: Entity<u64>,
     window: &mut Window,
     cx: &mut App,
 ) -> (Entity<DockArea>, Rc<DockSkin>) {
-    build_workspace_dock_with_state(app, None, window, cx)
+    build_workspace_dock_with_state(app, zoom_redraw_token, None, window, cx)
 }
 
 pub fn build_workspace_dock_with_state(
     app: Entity<PinterestApp>,
+    zoom_redraw_token: Entity<u64>,
     saved_state: Option<&DockAreaState>,
     window: &mut Window,
     cx: &mut App,
@@ -607,7 +619,7 @@ pub fn build_workspace_dock_with_state(
     let (dock_area, dock_skin) =
         DockSkin::dock_area("main-dock", Some(WORKSPACE_DOCK_VERSION), window, cx);
 
-    register_workspace_panels(app.clone(), cx);
+    register_workspace_panels(app.clone(), zoom_redraw_token.clone(), cx);
 
     let restored = if let Some(state) = saved_state {
         if validate_workspace_dock_state(state) {
@@ -630,7 +642,7 @@ pub fn build_workspace_dock_with_state(
     };
 
     if !restored {
-        apply_default_workspace_dock(&dock_area, app, window, cx);
+        apply_default_workspace_dock(&dock_area, app, zoom_redraw_token, window, cx);
     }
 
     if cx.try_global::<WorkspaceDockAppContext>().is_some() {
@@ -791,15 +803,22 @@ pub struct EditorPanel {
     app: Entity<PinterestApp>,
     focus_handle: FocusHandle,
     _app_observer: Subscription,
+    _zoom_observer: Subscription,
 }
 
 impl EditorPanel {
-    pub fn new(app: Entity<PinterestApp>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        app: Entity<PinterestApp>,
+        zoom_token: Entity<u64>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let _app_observer = cx.observe(&app, |_, _, cx| cx.notify());
+        let _zoom_observer = cx.observe(&zoom_token, |_, _, cx| cx.notify());
         Self {
             app,
             focus_handle: cx.focus_handle(),
             _app_observer,
+            _zoom_observer,
         }
     }
 }

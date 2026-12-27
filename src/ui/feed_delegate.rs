@@ -10,8 +10,11 @@ use std::rc::Rc;
 
 pub const CARD_PADDING_H: f32 = 16.0;
 pub const CARD_PADDING_V: f32 = 16.0;
+pub const CARD_BORDER_V: f32 = 4.0;
 pub const CARD_GAP: f32 = 8.0;
-pub const TITLE_HEIGHT: f32 = 32.0;
+pub const TITLE_LINE_HEIGHT_PX: f32 = 18.0;
+pub const TITLE_MAX_LINES: usize = 2;
+pub const TITLE_HEIGHT: f32 = TITLE_LINE_HEIGHT_PX * TITLE_MAX_LINES as f32;
 pub const CARD_MARGIN_V: f32 = 8.0;
 pub const DEFAULT_IMAGE_HEIGHT: f32 = 220.0;
 pub const LOADING_CARD_HEIGHT: f32 = 64.0;
@@ -47,7 +50,7 @@ impl FeedItemEntry {
     pub fn card_height_for_width(&self, card_width: f32) -> f32 {
         let img_h = self.image_height_for_width(card_width);
         let gap = if img_h > 0.0 { CARD_GAP } else { 0.0 };
-        CARD_PADDING_V + img_h + gap + TITLE_HEIGHT + CARD_MARGIN_V
+        CARD_PADDING_V + CARD_BORDER_V + img_h + gap + TITLE_HEIGHT + CARD_MARGIN_V
     }
 }
 
@@ -209,8 +212,9 @@ pub fn render_feed_virtual_list(
                                                 .child(
                                                     div()
                                                         .text_xs()
+                                                        .line_height(px(TITLE_LINE_HEIGHT_PX))
                                                         .h(px(TITLE_HEIGHT))
-                                                        .overflow_hidden()
+                                                        .line_clamp(TITLE_MAX_LINES)
                                                         .text_color(cx.theme().foreground)
                                                         .child(title),
                                                 ),

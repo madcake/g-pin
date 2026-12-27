@@ -15,11 +15,14 @@ pub const RECS_GRID_GAP_PX: f32 = 8.0;
 pub const RECS_PANEL_PADDING_H: f32 = 24.0;
 pub const RECS_CARD_CHROME_WIDTH: f32 = 18.0;
 pub const RECS_DEFAULT_PANEL_WIDTH: f32 = 340.0;
-pub const RECS_CARD_CHROME_HEIGHT: f32 = 78.0;
-pub const RECS_CARD_TEXT_ONLY_HEIGHT: f32 = 74.0;
+pub const RECS_CARD_CHROME_HEIGHT: f32 = 90.0;
+pub const RECS_CARD_TEXT_ONLY_HEIGHT: f32 = 86.0;
 pub const RECS_DEFAULT_IMAGE_HEIGHT: f32 = 170.0;
-pub const RECS_TITLE_HEIGHT: f32 = 36.0;
-pub const RECS_META_HEIGHT: f32 = 16.0;
+pub const RECS_TITLE_LINE_HEIGHT_PX: f32 = 18.0;
+pub const RECS_TITLE_MAX_LINES: usize = 2;
+pub const RECS_TITLE_HEIGHT: f32 = RECS_TITLE_LINE_HEIGHT_PX * RECS_TITLE_MAX_LINES as f32;
+pub const RECS_META_LINE_HEIGHT_PX: f32 = 18.0;
+pub const RECS_META_HEIGHT: f32 = RECS_META_LINE_HEIGHT_PX;
 pub const RECS_MIN_ROW_SPAN: usize = 6;
 
 pub fn recs_scroll_element_id(tab_idx: usize, pin_id: &str) -> SharedString {
@@ -290,8 +293,9 @@ pub fn render_recs_section(
                                                 div()
                                                     .flex_none()
                                                     .text_xs()
+                                                    .line_height(px(RECS_TITLE_LINE_HEIGHT_PX))
                                                     .h(px(RECS_TITLE_HEIGHT))
-                                                    .overflow_hidden()
+                                                    .line_clamp(RECS_TITLE_MAX_LINES)
                                                     .text_color(cx.theme().foreground)
                                                     .child(rec_title),
                                             )
@@ -299,8 +303,9 @@ pub fn render_recs_section(
                                                 div()
                                                     .flex_none()
                                                     .text_xs()
+                                                    .line_height(px(RECS_META_LINE_HEIGHT_PX))
                                                     .h(px(RECS_META_HEIGHT))
-                                                    .overflow_hidden()
+                                                    .line_clamp(1)
                                                     .text_color(cx.theme().muted_foreground)
                                                     .child(meta_text),
                                             ),

@@ -18,8 +18,10 @@ use gpin::state::mutations::{
     validate_repin_target,
 };
 use gpin::state::tabs::{
-    append_unique_recommendations, compute_clamped_pan, compute_focal_pan_after_zoom,
-    compute_next_zoom, next_active_tab_after_close, step_smooth_zoom,
+    append_unique_recommendations, can_pan_image_in_viewport, compute_clamped_pan,
+    compute_clamped_pan_in_viewport, compute_focal_pan_after_zoom, compute_next_zoom,
+    fit_image_size, is_zoom_above_native, native_1to1_zoom_for_image, next_active_tab_after_close,
+    rendered_image_size, step_smooth_zoom,
 };
 use gpin::state::BoardSelectItem;
 use gpin::ui::boards_list::BoardsListDelegate;
@@ -28,9 +30,9 @@ use gpin::ui::feed_delegate::FeedItemEntry;
 use gpin::ui::recs_grid::recs_source_label;
 use gpin::ui::status_bar::format_status_bar_shown_label;
 use gpin::ui::zoom_viewer::{
-    detail_image_status_label, detail_image_status_with_resolution,
-    format_original_resolution_label, resolve_detail_image, zoom_delta_from_scroll,
-    DetailImageStatus,
+    compute_zoom_minimap_geometry, detail_image_status_label, detail_image_status_with_resolution,
+    format_original_resolution_label, minimap_fraction_from_window_pos, resolve_detail_image,
+    zoom_delta_from_scroll, DetailImageStatus,
 };
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -82,28 +84,40 @@ fn next_feed_index_clamps_bounds_and_handles_empty_feed() {
 #[test]
 fn zoom_and_pan_calculations_clamp_within_viewport_bounds() {
     assert_eq!(compute_next_zoom(1.0, 0.25, None), 1.25);
-    assert_eq!(compute_next_zoom(3.8, 0.5, None), 4.0);
+    assert_eq!(compute_next_zoom(7.8, 0.5, None), 8.0);
     assert_eq!(compute_next_zoom(0.6, -0.5, None), 0.5);
     assert_eq!(compute_next_zoom(2.0, 0.0, Some(1.0)), 1.0);
-    assert_eq!(compute_next_zoom(1.0, 0.0, Some(10.0)), 4.0);
+    assert_eq!(compute_next_zoom(1.0, 0.0, Some(10.0)), 8.0);
 
-    // При zoom <= 1.01 сдвиг сбрасывается в (0, 0)
+    // Единый Fit масштабирует и широкие, и портретные изображения строго в пределы viewport
+    assert_eq!(fit_image_size(800.0, 600.0, Some((1000, 1000))), (600.0, 600.0));
+    assert_eq!(fit_image_size(800.0, 600.0, Some((500, 1000))), (300.0, 600.0));
+    assert_eq!(fit_image_size(400.0, 600.0, Some((2000, 1000))), (400.0, 200.0));
+    assert_eq!(rendered_image_size(0.5, 800.0, 600.0, Some((1000, 1000))), (300.0, 300.0));
+
+    // При zoom <= 1.0 сдвиг центрируется к (0, 0) для любой геометрии
     assert_eq!(compute_clamped_pan(1.0, Some((1000, 1000)), -50.0, -50.0), (0.0, 0.0));
-    assert_eq!(compute_clamped_pan(1.01, Some((1000, 1000)), -50.0, -50.0), (0.0, 0.0));
+    assert_eq!(compute_clamped_pan(0.5, Some((1000, 1000)), 80.0, -80.0), (0.0, 0.0));
+    assert!(!can_pan_image_in_viewport(1.0, Some((1000, 1000)), 800.0, 600.0));
+    assert!(!can_pan_image_in_viewport(0.5, Some((1000, 1000)), 800.0, 600.0));
 
-    // При zoom = 2.0 (ширина 920px, viewport 496px -> min_x = -424px):
-    // квадратное изображение 1000x1000 даёт высоту 920px (viewport 540px -> min_y = -380px)
-    let (px, py) = compute_clamped_pan(2.0, Some((1000, 1000)), -999.0, 50.0);
-    assert_eq!(px, -424.0);
-    assert_eq!(py, 0.0);
+    // Портретное фото 500x1000 в viewport 800x600 при zoom = 2.0 имеет размер 600x1200:
+    // по X ещё влезает (pan_x = 0), по Y переполняет -> clamp ±(1200-600)/2 = ±300
+    assert!(can_pan_image_in_viewport(2.0, Some((500, 1000)), 800.0, 600.0));
+    assert_eq!(
+        compute_clamped_pan_in_viewport(2.0, Some((500, 1000)), -999.0, 999.0, 800.0, 600.0),
+        (0.0, 300.0)
+    );
+    assert_eq!(
+        compute_clamped_pan_in_viewport(2.0, Some((500, 1000)), 25.0, -999.0, 800.0, 600.0),
+        (0.0, -300.0)
+    );
 
-    let (px2, py2) = compute_clamped_pan(2.0, Some((1000, 1000)), -100.0, -999.0);
-    assert_eq!(px2, -100.0);
-    assert_eq!(py2, -380.0);
-
-    // При отсутствии image_size используется aspect 1.4 -> height = 920 * 1.4 = 1288 -> min_y = -748
-    let (_, py_fallback) = compute_clamped_pan(2.0, None, 0.0, -900.0);
-    assert_eq!(py_fallback, -748.0);
+    // Квадрат 1000x1000 в дефолтном viewport 620x540 при zoom = 2.0: 1080x1080 -> max_x = 230, max_y = 270
+    assert_eq!(
+        compute_clamped_pan(2.0, Some((1000, 1000)), -999.0, 999.0),
+        (-230.0, 270.0)
+    );
 
     // Колёсико мыши / тачпад (без модификаторов) рассчитывает шаг масштаба и игнорирует горизонтальный скролл
     assert_eq!(
@@ -150,7 +164,7 @@ fn zoom_and_pan_calculations_clamp_within_viewport_bounds() {
     assert!(settled);
     assert_eq!((z, px_val, py_val), (2.0, -120.0, -80.0));
 
-    // Фокусный zoom удерживает точку под курсором и корректно сбрасывается при возврате к 1.0
+    // Фокусный zoom удерживает точку под курсором и плавно центрируется при возврате к 1.0 или < 1.0
     let (fx, fy) = compute_focal_pan_after_zoom(
         1.0,
         2.0,
@@ -160,10 +174,9 @@ fn zoom_and_pan_calculations_clamp_within_viewport_bounds() {
         Some((1000, 1000)),
         500.0,
         500.0,
-        460.0,
     );
-    assert!((-420.0..0.0).contains(&fx));
-    assert!((-420.0..0.0).contains(&fy));
+    assert!((-250.0..0.0).contains(&fx));
+    assert!((-250.0..0.0).contains(&fy));
     assert_eq!(
         compute_focal_pan_after_zoom(
             2.0,
@@ -174,10 +187,51 @@ fn zoom_and_pan_calculations_clamp_within_viewport_bounds() {
             Some((1000, 1000)),
             500.0,
             500.0,
-            460.0,
         ),
         (0.0, 0.0)
     );
+    assert_eq!(
+        compute_focal_pan_after_zoom(
+            1.0,
+            0.5,
+            0.0,
+            0.0,
+            Some((400.0, 100.0)),
+            Some((1000, 1000)),
+            500.0,
+            500.0,
+        ),
+        (0.0, 0.0)
+    );
+
+    // 1:1 нативный зум с учётом Retina (scale_factor = 2.0) и без Retina (1.0)
+    // Изображение 2000x2000, fit в 500x500 -> fit_w = 500; при 1x -> 4.0x, при 2x -> 2.0x
+    assert_eq!(
+        native_1to1_zoom_for_image(Some((2000, 2000)), 500.0, 500.0, 1.0),
+        Some(4.0)
+    );
+    assert_eq!(
+        native_1to1_zoom_for_image(Some((2000, 2000)), 500.0, 500.0, 2.0),
+        Some(2.0)
+    );
+    assert!(!is_zoom_above_native(2.0, Some((2000, 2000)), 500.0, 500.0, 2.0));
+    assert!(is_zoom_above_native(2.5, Some((2000, 2000)), 500.0, 500.0, 2.0));
+
+    // Миникарта скрыта при отсутствии переполнения и точно рассчитывает рамку viewport при zoom > 1.0
+    assert_eq!(
+        compute_zoom_minimap_geometry(500.0, 500.0, 0.0, 0.0, 500.0, 500.0, 100.0),
+        None
+    );
+    let mm = compute_zoom_minimap_geometry(1000.0, 1000.0, 0.0, 0.0, 500.0, 500.0, 100.0)
+        .expect("minimap should appear when image overflows viewport");
+    assert_eq!((mm.img_w, mm.img_h), (100.0, 100.0));
+    assert_eq!((mm.rect_x, mm.rect_y, mm.rect_w, mm.rect_h), (25.0, 25.0, 50.0, 50.0));
+
+    let mm_bounds = (100.0, 50.0, 500.0, 500.0);
+    // Правый-нижний угол миникарты (margin=8, border=1, w=100) находится на x=100+500-9-50=541, y=50+500-9-50=491
+    let (center_fx, center_fy) = minimap_fraction_from_window_pos(541.0, 491.0, mm_bounds, &mm);
+    assert!((center_fx - 0.5).abs() < 1e-4);
+    assert!((center_fy - 0.5).abs() < 1e-4);
 }
 
 #[test]
@@ -612,7 +666,7 @@ fn detail_image_keeps_preview_until_original_is_decoded_without_flicker() {
     assert_eq!(detail_image_status_label(ready.status, false), "Оригинал (orig)");
     assert_eq!(
         detail_image_status_label(ready.status, true),
-        "Колёсико — масштаб, зажмите ЛКМ для перетаскивания"
+        "Колёсико/пинч — масштаб, ЛКМ/Пробел — панорамирование"
     );
 
     // 4. Ошибка декодирования оригинала -> остаётся превью и корректный статус
@@ -638,7 +692,7 @@ fn detail_image_keeps_preview_until_original_is_decoded_without_flicker() {
     );
     assert_eq!(
         detail_image_status_with_resolution(DetailImageStatus::Original, true, Some((1920, 1080))),
-        "Колёсико — масштаб, зажмите ЛКМ для перетаскивания · 1920 × 1080 px"
+        "Колёсико/пинч — масштаб, ЛКМ/Пробел — панорамирование · 1920 × 1080 px"
     );
 }
 

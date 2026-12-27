@@ -10,12 +10,10 @@ use std::path::{Path, PathBuf};
 
 const MAX_CLOSED_TABS_HISTORY: usize = 20;
 
-const BASE_IMAGE_WIDTH: f32 = 460.0;
-const VIEWPORT_WIDTH: f32 = 496.0;
-const VIEWPORT_HEIGHT: f32 = 540.0;
 const PIN_RECS_PAGE_SIZE: usize = 25;
 pub const MIN_ZOOM: f32 = 0.5;
-pub const MAX_ZOOM: f32 = 4.0;
+pub const MAX_ZOOM: f32 = 8.0;
+const DEFAULT_FALLBACK_ASPECT: f32 = 1.4;
 const ZOOM_LERP_RATE_PER_SEC: f32 = 18.0;
 const ZOOM_SETTLE_EPSILON: f32 = 0.002;
 const PAN_SETTLE_EPSILON: f32 = 0.5;
@@ -637,7 +635,92 @@ pub fn step_smooth_zoom(
     }
 }
 
-/// Вычисляет целевые `(pan_x, pan_y)` при смене масштаба `old_zoom -> new_zoom`,
+const DEFAULT_VIEWPORT_WIDTH: f32 = 620.0;
+const DEFAULT_VIEWPORT_HEIGHT: f32 = 540.0;
+
+pub fn fit_image_size(
+    viewport_width: f32,
+    viewport_height: f32,
+    image_size: Option<(u32, u32)>,
+) -> (f32, f32) {
+    let vw = viewport_width.max(1.0);
+    let vh = viewport_height.max(1.0);
+    let (img_w, img_h) = match image_size {
+        Some((w, h)) if w > 0 && h > 0 => (w as f32, h as f32),
+        _ => (1000.0, 1000.0 * DEFAULT_FALLBACK_ASPECT),
+    };
+    let scale = (vw / img_w).min(vh / img_h);
+    ((img_w * scale).max(1.0), (img_h * scale).max(1.0))
+}
+
+pub fn rendered_image_size(
+    zoom: f32,
+    viewport_width: f32,
+    viewport_height: f32,
+    image_size: Option<(u32, u32)>,
+) -> (f32, f32) {
+    let (fit_w, fit_h) = fit_image_size(viewport_width, viewport_height, image_size);
+    (fit_w * zoom, fit_h * zoom)
+}
+
+pub fn image_top_left_in_viewport(
+    rendered_w: f32,
+    rendered_h: f32,
+    pan_x: f32,
+    pan_y: f32,
+    viewport_width: f32,
+    viewport_height: f32,
+) -> (f32, f32) {
+    (
+        (viewport_width - rendered_w) * 0.5 + pan_x,
+        (viewport_height - rendered_h) * 0.5 + pan_y,
+    )
+}
+
+pub fn can_pan_image_in_viewport(
+    zoom: f32,
+    image_size: Option<(u32, u32)>,
+    viewport_width: f32,
+    viewport_height: f32,
+) -> bool {
+    let (rw, rh) = rendered_image_size(zoom, viewport_width, viewport_height, image_size);
+    rw > viewport_width + 1.0 || rh > viewport_height + 1.0
+}
+
+pub fn native_1to1_zoom_for_image(
+    orig_image_size: Option<(u32, u32)>,
+    viewport_width: f32,
+    viewport_height: f32,
+    scale_factor: f32,
+) -> Option<f32> {
+    let (img_w, img_h) = orig_image_size.filter(|&(w, h)| w > 0 && h > 0)?;
+    if viewport_width <= 0.0 || viewport_height <= 0.0 {
+        return None;
+    }
+    let (fit_w, _) = fit_image_size(viewport_width, viewport_height, Some((img_w, img_h)));
+    let logical_native_w = img_w as f32 / scale_factor.max(1.0);
+    Some((logical_native_w / fit_w.max(1.0)).clamp(MIN_ZOOM, MAX_ZOOM))
+}
+
+pub fn is_zoom_above_native(
+    zoom: f32,
+    orig_image_size: Option<(u32, u32)>,
+    viewport_width: f32,
+    viewport_height: f32,
+    scale_factor: f32,
+) -> bool {
+    let Some((img_w, _)) = orig_image_size.filter(|&(w, h)| w > 0 && h > 0) else {
+        return false;
+    };
+    if viewport_width <= 0.0 || viewport_height <= 0.0 {
+        return false;
+    }
+    let (rw, _) = rendered_image_size(zoom, viewport_width, viewport_height, orig_image_size);
+    let logical_native_w = img_w as f32 / scale_factor.max(1.0);
+    rw > logical_native_w + 1.0
+}
+
+/// Вычисляет целевые `(pan_x, pan_y)` (смещение от центра) при смене масштаба `old_zoom -> new_zoom`,
 /// удерживая точку под курсором (в локальных координатах viewport) на том же месте изображения.
 #[allow(clippy::too_many_arguments)]
 pub fn compute_focal_pan_after_zoom(
@@ -649,34 +732,26 @@ pub fn compute_focal_pan_after_zoom(
     image_size: Option<(u32, u32)>,
     viewport_width: f32,
     viewport_height: f32,
-    base_image_width: f32,
 ) -> (f32, f32) {
-    if new_zoom <= 1.01 {
-        return (0.0, 0.0);
-    }
-
-    let safe_old = old_zoom.max(MIN_ZOOM);
-    let ratio = new_zoom / safe_old;
-
-    let aspect = match image_size {
-        Some((w, h)) if w > 0 => h as f32 / w as f32,
-        _ => 1.4,
-    };
-
-    // Если переходим из fit-режима (old_zoom <= 1.01), ориентируемся от центра вьюпорта или курсора
+    let (old_rw, old_rh) =
+        rendered_image_size(old_zoom.max(MIN_ZOOM), viewport_width, viewport_height, image_size);
+    let (new_rw, new_rh) =
+        rendered_image_size(new_zoom.max(MIN_ZOOM), viewport_width, viewport_height, image_size);
     let (fx, fy) = cursor_local.unwrap_or((viewport_width * 0.5, viewport_height * 0.5));
-    let (start_pan_x, start_pan_y) = if old_zoom <= 1.01 {
-        let fit_w = base_image_width;
-        let fit_h = fit_w * aspect;
-        let centered_x = ((viewport_width - fit_w) * 0.5).min(0.0);
-        let centered_y = ((viewport_height - fit_h) * 0.5).min(0.0);
-        (centered_x, centered_y)
-    } else {
-        (pan_x, pan_y)
-    };
-
-    let next_pan_x = fx - (fx - start_pan_x) * ratio;
-    let next_pan_y = fy - (fy - start_pan_y) * ratio;
+    let (old_left, old_top) = image_top_left_in_viewport(
+        old_rw,
+        old_rh,
+        pan_x,
+        pan_y,
+        viewport_width,
+        viewport_height,
+    );
+    let ratio_x = new_rw / old_rw.max(1.0);
+    let ratio_y = new_rh / old_rh.max(1.0);
+    let next_left = fx - (fx - old_left) * ratio_x;
+    let next_top = fy - (fy - old_top) * ratio_y;
+    let next_pan_x = next_left - (viewport_width - new_rw) * 0.5;
+    let next_pan_y = next_top - (viewport_height - new_rh) * 0.5;
 
     compute_clamped_pan_in_viewport(
         new_zoom,
@@ -685,7 +760,6 @@ pub fn compute_focal_pan_after_zoom(
         next_pan_y,
         viewport_width,
         viewport_height,
-        base_image_width,
     )
 }
 
@@ -696,21 +770,11 @@ pub fn compute_clamped_pan_in_viewport(
     pan_y: f32,
     viewport_width: f32,
     viewport_height: f32,
-    base_image_width: f32,
 ) -> (f32, f32) {
-    if zoom <= 1.01 {
-        return (0.0, 0.0);
-    }
-    let rendered_w = base_image_width * zoom;
-    let rendered_h = match image_size {
-        Some((w, h)) if w > 0 => rendered_w * (h as f32 / w as f32),
-        _ => rendered_w * 1.4,
-    };
-
-    let min_x = (viewport_width - rendered_w).min(0.0);
-    let min_y = (viewport_height - rendered_h).min(0.0);
-
-    (pan_x.clamp(min_x, 0.0), pan_y.clamp(min_y, 0.0))
+    let (rw, rh) = rendered_image_size(zoom, viewport_width, viewport_height, image_size);
+    let max_x = ((rw - viewport_width) * 0.5).max(0.0);
+    let max_y = ((rh - viewport_height) * 0.5).max(0.0);
+    (pan_x.clamp(-max_x, max_x), pan_y.clamp(-max_y, max_y))
 }
 
 pub fn compute_clamped_pan(
@@ -724,9 +788,8 @@ pub fn compute_clamped_pan(
         image_size,
         pan_x,
         pan_y,
-        VIEWPORT_WIDTH,
-        VIEWPORT_HEIGHT,
-        BASE_IMAGE_WIDTH,
+        DEFAULT_VIEWPORT_WIDTH,
+        DEFAULT_VIEWPORT_HEIGHT,
     )
 }
 
@@ -838,7 +901,7 @@ impl PinterestApp {
                 .resizable(false)
         });
         let clamped_zoom = saved.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
-        let (safe_pan_x, safe_pan_y) = if clamped_zoom <= 1.01 {
+        let (safe_pan_x, safe_pan_y) = if clamped_zoom <= 1.0 {
             (0.0, 0.0)
         } else {
             (saved.pan_x, saved.pan_y)
@@ -1793,37 +1856,153 @@ impl PinterestApp {
             compute_next_zoom(old_target, delta, None)
         };
 
-        if let Some(tab) = self.open_tabs.get_mut(idx) {
-            tab.target_zoom = next_target;
-
-            if next_target <= 1.01 {
-                tab.target_pan_x = 0.0;
-                tab.target_pan_y = 0.0;
-                tab.drag_anchor = None;
-            } else {
-                let (vw, vh) = viewport
-                    .filter(|(w, h)| *w > 0.0 && *h > 0.0)
-                    .unwrap_or((VIEWPORT_WIDTH, VIEWPORT_HEIGHT));
-                let base_w = crate::ui::dock_panels::editor_base_image_width(Some(vw));
-                let (next_px, next_py) = compute_focal_pan_after_zoom(
-                    old_target,
-                    next_target,
-                    tab.target_pan_x,
-                    tab.target_pan_y,
-                    cursor_local,
-                    tab.image_size,
-                    vw,
-                    vh,
-                    base_w,
-                );
-                tab.target_pan_x = next_px;
-                tab.target_pan_y = next_py;
-            }
-
-            tab.zoom_anim_last_tick_ms = Some(now_millis());
+        tab.target_zoom = next_target;
+        let (vw, vh) = viewport
+            .filter(|(w, h)| *w > 0.0 && *h > 0.0)
+            .unwrap_or((DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT));
+        let (next_px, next_py) = compute_focal_pan_after_zoom(
+            old_target,
+            next_target,
+            tab.target_pan_x,
+            tab.target_pan_y,
+            cursor_local,
+            tab.image_size,
+            vw,
+            vh,
+        );
+        tab.target_pan_x = next_px;
+        tab.target_pan_y = next_py;
+        if !can_pan_image_in_viewport(next_target, tab.image_size, vw, vh) {
+            tab.drag_anchor = None;
         }
-        self.persist_state();
-        cx.notify();
+        tab.zoom_anim_last_tick_ms = Some(now_millis());
+
+        self.notify_editor_zoom_only(cx);
+        self.schedule_debounced_zoom_persist(cx);
+    }
+
+    pub fn apply_active_tab_pinch_zoom(
+        &mut self,
+        delta: f32,
+        cursor_local: Option<(f32, f32)>,
+        is_gesture_end: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(idx) = self.active_tab_idx else {
+            return;
+        };
+        let viewport = self.editor_viewport_size;
+        let Some(tab) = self.open_tabs.get_mut(idx) else {
+            return;
+        };
+
+        let factor = (1.0 + delta).clamp(0.5, 2.0);
+        if (factor - 1.0).abs() > f32::EPSILON {
+            let old_zoom = tab.zoom;
+            let next_zoom = (old_zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+            let (vw, vh) = viewport
+                .filter(|(w, h)| *w > 0.0 && *h > 0.0)
+                .unwrap_or((DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT));
+            let (next_px, next_py) = compute_focal_pan_after_zoom(
+                old_zoom,
+                next_zoom,
+                tab.pan_x,
+                tab.pan_y,
+                cursor_local,
+                tab.image_size,
+                vw,
+                vh,
+            );
+            tab.zoom = next_zoom;
+            tab.target_zoom = next_zoom;
+            tab.pan_x = next_px;
+            tab.target_pan_x = next_px;
+            tab.pan_y = next_py;
+            tab.target_pan_y = next_py;
+            tab.zoom_anim_last_tick_ms = None;
+            if !can_pan_image_in_viewport(next_zoom, tab.image_size, vw, vh) {
+                tab.drag_anchor = None;
+            }
+            self.notify_editor_zoom_only(cx);
+        }
+
+        if is_gesture_end {
+            self.persist_state();
+        } else {
+            self.schedule_debounced_zoom_persist(cx);
+        }
+    }
+
+    pub fn zoom_active_tab_to_native(&mut self, cx: &mut Context<Self>) {
+        let Some(idx) = self.active_tab_idx else {
+            return;
+        };
+        let (vw, vh) = self
+            .editor_viewport_size
+            .filter(|(w, h)| *w > 0.0 && *h > 0.0)
+            .unwrap_or((DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT));
+        let scale_factor = self.editor_scale_factor.max(1.0);
+        let native_zoom = self
+            .open_tabs
+            .get(idx)
+            .and_then(|tab| {
+                let dims = tab.orig_image_size.or(tab.pin.orig_size).or(tab.image_size);
+                native_1to1_zoom_for_image(dims, vw, vh, scale_factor)
+            })
+            .unwrap_or(1.0);
+        let current_target = self
+            .open_tabs
+            .get(idx)
+            .map(|tab| tab.target_zoom)
+            .unwrap_or(1.0);
+        let target = if (current_target - native_zoom).abs() < 0.02 {
+            1.0
+        } else {
+            native_zoom
+        };
+        self.adjust_active_tab_zoom_at(0.0, Some(target), None, false, cx);
+    }
+
+    pub fn pan_active_tab_to_image_fraction(
+        &mut self,
+        frac_x: f32,
+        frac_y: f32,
+        persist_now: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(idx) = self.active_tab_idx else {
+            return;
+        };
+        let (vw, vh) = self
+            .editor_viewport_size
+            .filter(|(w, h)| *w > 0.0 && *h > 0.0)
+            .unwrap_or((DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT));
+        let Some(tab) = self.open_tabs.get_mut(idx) else {
+            return;
+        };
+        let (rw, rh) = rendered_image_size(tab.zoom, vw, vh, tab.image_size);
+        let raw_pan_x = (0.5 - frac_x.clamp(0.0, 1.0)) * rw;
+        let raw_pan_y = (0.5 - frac_y.clamp(0.0, 1.0)) * rh;
+        let (clamped_x, clamped_y) = compute_clamped_pan_in_viewport(
+            tab.zoom,
+            tab.image_size,
+            raw_pan_x,
+            raw_pan_y,
+            vw,
+            vh,
+        );
+        tab.zoom = tab.target_zoom;
+        tab.pan_x = clamped_x;
+        tab.target_pan_x = clamped_x;
+        tab.pan_y = clamped_y;
+        tab.target_pan_y = clamped_y;
+        tab.zoom_anim_last_tick_ms = None;
+        self.notify_editor_zoom_only(cx);
+        if persist_now {
+            self.persist_state();
+        } else {
+            self.schedule_debounced_zoom_persist(cx);
+        }
     }
 
     pub fn advance_active_tab_zoom_animation(&mut self, cx: &mut Context<Self>) -> bool {
@@ -1848,7 +2027,7 @@ impl PinterestApp {
             tab.pan_y = tab.target_pan_y;
             tab.zoom_anim_last_tick_ms = None;
             if changed {
-                cx.notify();
+                self.notify_editor_zoom_only(cx);
             }
             return false;
         }
@@ -1866,26 +2045,33 @@ impl PinterestApp {
             tab.target_pan_y,
             dt_secs,
         );
-        if tab.zoom > 1.01 {
-            clamp_tab_pan(tab, viewport);
-        }
+        clamp_tab_pan(tab, viewport);
         if !still_running {
             tab.zoom_anim_last_tick_ms = None;
         }
-        cx.notify();
+        self.notify_editor_zoom_only(cx);
         still_running
     }
 
     pub fn start_image_pan(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(idx) = self.active_tab_idx else { return };
+        let (vw, vh) = self
+            .editor_viewport_size
+            .filter(|(w, h)| *w > 0.0 && *h > 0.0)
+            .unwrap_or((DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT));
         let Some(tab) = self.open_tabs.get_mut(idx) else { return };
-        if tab.zoom > 1.01 || tab.target_zoom > 1.01 {
+        if can_pan_image_in_viewport(tab.zoom, tab.image_size, vw, vh)
+            || can_pan_image_in_viewport(tab.target_zoom, tab.image_size, vw, vh)
+        {
             tab.zoom = tab.target_zoom;
             tab.pan_x = tab.target_pan_x;
             tab.pan_y = tab.target_pan_y;
             tab.zoom_anim_last_tick_ms = None;
+            clamp_tab_pan(tab, Some((vw, vh)));
+            tab.target_pan_x = tab.pan_x;
+            tab.target_pan_y = tab.pan_y;
             tab.drag_anchor = Some((f32::from(pos.x) - tab.pan_x, f32::from(pos.y) - tab.pan_y));
-            cx.notify();
+            self.notify_editor_zoom_only(cx);
         }
     }
 
@@ -1899,7 +2085,7 @@ impl PinterestApp {
             clamp_tab_pan(tab, viewport);
             tab.target_pan_x = tab.pan_x;
             tab.target_pan_y = tab.pan_y;
-            cx.notify();
+            self.notify_editor_zoom_only(cx);
         }
     }
 
@@ -1910,7 +2096,7 @@ impl PinterestApp {
             .is_some_and(|tab| tab.drag_anchor.take().is_some());
         if had_drag {
             self.persist_state();
-            cx.notify();
+            self.notify_editor_zoom_only(cx);
         }
     }
 
@@ -2025,18 +2211,14 @@ fn now_millis() -> u64 {
 
 fn clamp_tab_pan(tab: &mut OpenPinTab, viewport: Option<(f32, f32)>) {
     let (pan_x, pan_y) = match viewport {
-        Some((vw, vh)) if vw > 0.0 && vh > 0.0 => {
-            let base_w = (vw * 0.92).max(BASE_IMAGE_WIDTH);
-            compute_clamped_pan_in_viewport(
-                tab.zoom,
-                tab.image_size,
-                tab.pan_x,
-                tab.pan_y,
-                vw,
-                vh,
-                base_w,
-            )
-        }
+        Some((vw, vh)) if vw > 0.0 && vh > 0.0 => compute_clamped_pan_in_viewport(
+            tab.zoom,
+            tab.image_size,
+            tab.pan_x,
+            tab.pan_y,
+            vw,
+            vh,
+        ),
         _ => compute_clamped_pan(tab.zoom, tab.image_size, tab.pan_x, tab.pan_y),
     };
     tab.pan_x = pan_x;

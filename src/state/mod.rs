@@ -22,9 +22,11 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::list::{ListEvent, ListState};
 use gpui_kit::component::select::{SelectItem, SelectState};
 use gpui_kit::component::VirtualListScrollHandle;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 actions!(
     pinterest_viewer,
@@ -45,11 +47,122 @@ actions!(
         SelectTab7,
         SelectTab8,
         SelectTabLast,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
+        ZoomActualSize,
         RefreshBoard,
         EscapePressed,
         Quit
     ]
 );
+
+pub fn pinterest_viewer_keybindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("ctrl-q", Quit, None),
+        KeyBinding::new("down", MoveDown, Some("PinterestViewer")),
+        KeyBinding::new("up", MoveUp, Some("PinterestViewer")),
+        KeyBinding::new("cmd-w", CloseTab, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-w", CloseTab, Some("PinterestViewer")),
+        KeyBinding::new("cmd-shift-w", CloseAllTabs, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-shift-w", CloseAllTabs, Some("PinterestViewer")),
+        KeyBinding::new("cmd-shift-t", ReopenClosedTab, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-shift-t", ReopenClosedTab, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-tab", NextTab, Some("PinterestViewer")),
+        KeyBinding::new("cmd-shift-]", NextTab, Some("PinterestViewer")),
+        KeyBinding::new("cmd-}", NextTab, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-shift-]", NextTab, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-}", NextTab, Some("PinterestViewer")),
+        KeyBinding::new("cmd-alt-right", NextTab, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-shift-tab", PrevTab, Some("PinterestViewer")),
+        KeyBinding::new("cmd-shift-[", PrevTab, Some("PinterestViewer")),
+        KeyBinding::new("cmd-{", PrevTab, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-shift-[", PrevTab, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-{", PrevTab, Some("PinterestViewer")),
+        KeyBinding::new("cmd-alt-left", PrevTab, Some("PinterestViewer")),
+        KeyBinding::new("cmd-1", SelectTab1, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-1", SelectTab1, Some("PinterestViewer")),
+        KeyBinding::new("cmd-2", SelectTab2, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-2", SelectTab2, Some("PinterestViewer")),
+        KeyBinding::new("cmd-3", SelectTab3, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-3", SelectTab3, Some("PinterestViewer")),
+        KeyBinding::new("cmd-4", SelectTab4, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-4", SelectTab4, Some("PinterestViewer")),
+        KeyBinding::new("cmd-5", SelectTab5, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-5", SelectTab5, Some("PinterestViewer")),
+        KeyBinding::new("cmd-6", SelectTab6, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-6", SelectTab6, Some("PinterestViewer")),
+        KeyBinding::new("cmd-7", SelectTab7, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-7", SelectTab7, Some("PinterestViewer")),
+        KeyBinding::new("cmd-8", SelectTab8, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-8", SelectTab8, Some("PinterestViewer")),
+        KeyBinding::new("cmd-9", SelectTabLast, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-9", SelectTabLast, Some("PinterestViewer")),
+        KeyBinding::new("cmd-=", ZoomIn, Some("PinterestViewer")),
+        KeyBinding::new("cmd-+", ZoomIn, Some("PinterestViewer")),
+        KeyBinding::new("cmd-shift-=", ZoomIn, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-=", ZoomIn, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-+", ZoomIn, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-shift-=", ZoomIn, Some("PinterestViewer")),
+        KeyBinding::new("cmd--", ZoomOut, Some("PinterestViewer")),
+        KeyBinding::new("ctrl--", ZoomOut, Some("PinterestViewer")),
+        KeyBinding::new("cmd-0", ZoomReset, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-0", ZoomReset, Some("PinterestViewer")),
+        KeyBinding::new("cmd-alt-0", ZoomActualSize, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-alt-0", ZoomActualSize, Some("PinterestViewer")),
+        KeyBinding::new("cmd-r", RefreshBoard, Some("PinterestViewer")),
+        KeyBinding::new("f5", RefreshBoard, Some("PinterestViewer")),
+        KeyBinding::new("escape", EscapePressed, Some("PinterestViewer")),
+    ]
+}
+
+pub fn context_stack_allows_viewer_fallback(context_stack: &[KeyContext]) -> bool {
+    const BLOCKED_CONTEXTS: &[&str] = &[
+        "PinterestViewer",
+        "Dialog",
+        "DialogContent",
+        "Sheet",
+        "PopupMenu",
+        "ContextMenu",
+        "DropdownMenu",
+        "Popover",
+        "PopoverContent",
+        "Select",
+        "Input",
+        "List",
+        "Combobox",
+    ];
+    !context_stack
+        .iter()
+        .any(|ctx| BLOCKED_CONTEXTS.iter().any(|name| ctx.contains(name)))
+}
+
+pub fn is_pinterest_viewer_action(action: &dyn Action) -> bool {
+    let type_id = action.as_any().type_id();
+    type_id == std::any::TypeId::of::<MoveUp>()
+        || type_id == std::any::TypeId::of::<MoveDown>()
+        || type_id == std::any::TypeId::of::<CloseTab>()
+        || type_id == std::any::TypeId::of::<CloseAllTabs>()
+        || type_id == std::any::TypeId::of::<ReopenClosedTab>()
+        || type_id == std::any::TypeId::of::<NextTab>()
+        || type_id == std::any::TypeId::of::<PrevTab>()
+        || type_id == std::any::TypeId::of::<SelectTab1>()
+        || type_id == std::any::TypeId::of::<SelectTab2>()
+        || type_id == std::any::TypeId::of::<SelectTab3>()
+        || type_id == std::any::TypeId::of::<SelectTab4>()
+        || type_id == std::any::TypeId::of::<SelectTab5>()
+        || type_id == std::any::TypeId::of::<SelectTab6>()
+        || type_id == std::any::TypeId::of::<SelectTab7>()
+        || type_id == std::any::TypeId::of::<SelectTab8>()
+        || type_id == std::any::TypeId::of::<SelectTabLast>()
+        || type_id == std::any::TypeId::of::<ZoomIn>()
+        || type_id == std::any::TypeId::of::<ZoomOut>()
+        || type_id == std::any::TypeId::of::<ZoomReset>()
+        || type_id == std::any::TypeId::of::<ZoomActualSize>()
+        || type_id == std::any::TypeId::of::<RefreshBoard>()
+        || type_id == std::any::TypeId::of::<EscapePressed>()
+}
 
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,6 +202,8 @@ pub struct PinterestApp {
     pub client: Option<PinterestClient>,
     pub rt: tokio::runtime::Handle,
     pub focus_handle: FocusHandle,
+    _focus_lost_subscription: Subscription,
+    _unfocused_shortcuts_subscription: Subscription,
 
     // Колонка 1: Авторизация и список досок
     pub username_input: Entity<InputState>,
@@ -145,6 +260,10 @@ pub struct PinterestApp {
     // Центральный редактор + нижняя панель деталей + правая панель рекомендаций
     pub editor_viewport_size: Option<(f32, f32)>,
     pub editor_viewport_bounds: Option<(f32, f32, f32, f32)>,
+    pub editor_scale_factor: f32,
+    pub space_pan_held: bool,
+    pub zoom_redraw_token: Entity<u64>,
+    pub zoom_persist_generation: u64,
     pub recs_panel_width: f32,
     pub repin_board_select: Entity<SelectState<Vec<BoardSelectItem>>>,
     pub repinning_pin_id: Option<String>,
@@ -276,8 +395,10 @@ impl PinterestApp {
         let col2_width: f32 = restored_feed_w.unwrap_or(DEFAULT_FEED_PANEL_WIDTH);
         let recs_panel_width: f32 = restored_recs_w.unwrap_or(DEFAULT_RIGHT_DOCK_WIDTH);
 
+        let zoom_redraw_token = cx.new(|_| 0u64);
         let (dock_area, dock_skin) = build_workspace_dock_with_state(
             cx.entity(),
+            zoom_redraw_token.clone(),
             saved_dock.as_ref(),
             window,
             cx,
@@ -294,11 +415,70 @@ impl PinterestApp {
             let _ = enforce_workspace_dock_min_sizes(&dock_area, window, cx);
         });
 
+        let focus_handle = cx.focus_handle();
+        let focus_lost_subscription = cx.on_focus_lost(window, |this, window, cx| {
+            this.set_space_pan_held(false, cx);
+            if window.has_active_dialog(cx) || window.has_active_sheet(cx) {
+                return;
+            }
+            if !this.focus_handle.is_rendered(window) {
+                return;
+            }
+            let target = window
+                .focus_lost_restore_target(cx)
+                .filter(|target| {
+                    target.is_rendered(window) && this.focus_handle.contains(target, window)
+                })
+                .unwrap_or_else(|| this.focus_handle.clone());
+            window.focus(&target, cx);
+            window.defer(cx, |window, _| window.refresh());
+        });
+        let weak_app_keys = cx.entity().downgrade();
+        let window_handle = window.window_handle();
+        let unfocused_shortcuts_subscription =
+            App::observe_keystrokes(cx, move |event, window, cx| {
+                if event.action.is_some()
+                    || window.window_handle() != window_handle
+                    || window.has_active_dialog(cx)
+                    || window.has_active_sheet(cx)
+                    || !context_stack_allows_viewer_fallback(&event.context_stack)
+                {
+                    return;
+                }
+                let Some(app_entity) = weak_app_keys.upgrade() else {
+                    return;
+                };
+                let viewer_focus = app_entity.read(cx).focus_handle.clone();
+                if !viewer_focus.is_rendered(window) || viewer_focus.contains_focused(window, cx) {
+                    return;
+                }
+                let matched_action = {
+                    let viewer_ctx = KeyContext::parse("PinterestViewer").ok();
+                    let ctx_slice = viewer_ctx.as_slice();
+                    let keymap = cx.key_bindings();
+                    let (bindings, _) = keymap
+                        .borrow()
+                        .bindings_for_input(std::slice::from_ref(&event.keystroke), ctx_slice);
+                    bindings
+                        .into_iter()
+                        .find(|b| is_pinterest_viewer_action(b.action()))
+                        .map(|b| b.action().boxed_clone())
+                };
+                if let Some(action) = matched_action {
+                    viewer_focus.dispatch_action(action.as_ref(), window, cx);
+                    if !viewer_focus.contains_focused(window, cx) {
+                        window.focus(&viewer_focus, cx);
+                    }
+                }
+            });
+
         let mut app = Self {
             cache: cache.clone(),
             client: None,
             rt,
-            focus_handle: cx.focus_handle(),
+            focus_handle,
+            _focus_lost_subscription: focus_lost_subscription,
+            _unfocused_shortcuts_subscription: unfocused_shortcuts_subscription,
             dock_area,
             _dock_skin: dock_skin,
             _dock_subscription: dock_subscription,
@@ -347,6 +527,10 @@ impl PinterestApp {
             col2_width,
             editor_viewport_size: None,
             editor_viewport_bounds: None,
+            editor_scale_factor: window.scale_factor().max(1.0),
+            space_pan_held: false,
+            zoom_redraw_token,
+            zoom_persist_generation: 0,
             recs_panel_width,
             repin_board_select,
             repinning_pin_id: None,
@@ -407,6 +591,36 @@ impl PinterestApp {
             self.last_save_dir.clone(),
         );
         let _ = self.cache.save_app_state(&snapshot);
+    }
+
+    pub fn notify_editor_zoom_only(&mut self, cx: &mut Context<Self>) {
+        self.zoom_redraw_token.update(cx, |seq, cx| {
+            *seq = seq.wrapping_add(1);
+            cx.notify();
+        });
+    }
+
+    pub fn schedule_debounced_zoom_persist(&mut self, cx: &mut Context<Self>) {
+        self.zoom_persist_generation = self.zoom_persist_generation.wrapping_add(1);
+        let generation = self.zoom_persist_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(280))
+                .await;
+            let _ = this.update(cx, |state, _| {
+                if state.zoom_persist_generation == generation {
+                    state.persist_state();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_space_pan_held(&mut self, held: bool, cx: &mut Context<Self>) {
+        if self.space_pan_held != held {
+            self.space_pan_held = held;
+            self.notify_editor_zoom_only(cx);
+        }
     }
 
     pub fn save_dock_state(&mut self, dock_area: &Entity<DockArea>, cx: &App) {

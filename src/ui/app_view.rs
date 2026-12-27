@@ -83,7 +83,34 @@ impl Render for PinterestApp {
                     this.set_active_tab(idx, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
+                this.adjust_active_tab_zoom(0.25, None, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
+                this.adjust_active_tab_zoom(-0.25, None, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
+                this.adjust_active_tab_zoom(0.0, Some(1.0), cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomActualSize, _, cx| {
+                this.zoom_active_tab_to_native(cx);
+            }))
             .on_action(cx.listener(|this, _: &RefreshBoard, _, cx| this.start_new_feed(true, cx)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "space"
+                    && event.keystroke.modifiers == Modifiers::none()
+                    && !event.is_held
+                    && !window.has_active_dialog(cx)
+                    && !window.has_active_sheet(cx)
+                {
+                    this.set_space_pan_held(true, cx);
+                }
+            }))
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
+                if event.keystroke.key == "space" {
+                    this.set_space_pan_held(false, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &EscapePressed, window, cx| {
                 if !this.focus_handle.is_focused(window) {
                     window.focus(&this.focus_handle, cx);

@@ -1,7 +1,11 @@
 use gpui_kit::component::tab::{Tab, TabBar, TabVariant};
 use gpui_kit::component::{Selectable as _, Sizable as _, Size};
-use gpui_kit::px;
+use gpui_kit::{KeyContext, Keymap, Keystroke, Modifiers, px};
 use gpin::models::{PinData, SavedTabState};
+use gpin::state::{
+    NextTab, PrevTab, Quit, ZoomActualSize, ZoomIn, ZoomOut, ZoomReset,
+    context_stack_allows_viewer_fallback, is_pinterest_viewer_action, pinterest_viewer_keybindings,
+};
 use gpin::state::tabs::{
     OpenTabAction, PinTabAction, TabLookupMeta, TabMetaState, TabOpenMode,
     apply_open_pin_preview_or_new, clamp_reorder_destination, close_duplicate_tabs_vec,
@@ -435,4 +439,133 @@ fn tab_title_formatting_and_gpui_kit_tab_bar_builders_construct_cleanly() {
         .context_menu(|_, menu, _, _| menu)
         .child(Tab::new().label(format_pin_tab_title(&short_pin)).selected(true))
         .child(Tab::new().label(formatted));
+}
+
+#[test]
+fn tab_navigation_shortcuts_match_macos_and_nested_contexts() {
+    let keymap = Keymap::new(pinterest_viewer_keybindings());
+    let root_ctx = KeyContext::parse("Root").unwrap();
+    let viewer_ctx = KeyContext::parse("PinterestViewer").unwrap();
+    let input_ctx = KeyContext::parse("Input").unwrap();
+
+    let viewer_stack = vec![root_ctx.clone(), viewer_ctx.clone()];
+    let nested_input_stack = vec![root_ctx.clone(), viewer_ctx.clone(), input_ctx.clone()];
+
+    // На macOS GPUI преобразует Cmd+Shift+[ / Cmd+Shift+] в cmd-{ / cmd-} (shift=false).
+    let macos_cmd_shift_lbracket = Keystroke {
+        modifiers: Modifiers::command(),
+        key: "{".into(),
+        key_char: None,
+    };
+    let macos_cmd_shift_rbracket = Keystroke {
+        modifiers: Modifiers::command(),
+        key: "}".into(),
+        key_char: None,
+    };
+    let explicit_cmd_shift_lbracket = Keystroke::parse("cmd-shift-[").unwrap();
+    let explicit_cmd_shift_rbracket = Keystroke::parse("cmd-shift-]").unwrap();
+    let cmd_alt_left = Keystroke {
+        modifiers: Modifiers {
+            alt: true,
+            platform: true,
+            ..Default::default()
+        },
+        key: "left".into(),
+        key_char: None,
+    };
+    let cmd_alt_right = Keystroke {
+        modifiers: Modifiers {
+            alt: true,
+            platform: true,
+            ..Default::default()
+        },
+        key: "right".into(),
+        key_char: None,
+    };
+    let ctrl_shift_tab = Keystroke::parse("ctrl-shift-tab").unwrap();
+    let ctrl_tab = Keystroke::parse("ctrl-tab").unwrap();
+    let ctrl_lbrace = Keystroke::parse("ctrl-{").unwrap();
+    let ctrl_rbrace = Keystroke::parse("ctrl-}").unwrap();
+
+    for stack in [&viewer_stack, &nested_input_stack] {
+        for prev_key in [
+            &macos_cmd_shift_lbracket,
+            &explicit_cmd_shift_lbracket,
+            &cmd_alt_left,
+            &ctrl_shift_tab,
+            &ctrl_lbrace,
+        ] {
+            let (bindings, _) = keymap.bindings_for_input(std::slice::from_ref(prev_key), stack);
+            assert!(
+                bindings
+                    .iter()
+                    .any(|b| b.action().as_any().is::<PrevTab>()),
+                "expected PrevTab match for {:?} in {:?}",
+                prev_key,
+                stack
+            );
+        }
+
+        for next_key in [
+            &macos_cmd_shift_rbracket,
+            &explicit_cmd_shift_rbracket,
+            &cmd_alt_right,
+            &ctrl_tab,
+            &ctrl_rbrace,
+        ] {
+            let (bindings, _) = keymap.bindings_for_input(std::slice::from_ref(next_key), stack);
+            assert!(
+                bindings
+                    .iter()
+                    .any(|b| b.action().as_any().is::<NextTab>()),
+                "expected NextTab match for {:?} in {:?}",
+                next_key,
+                stack
+            );
+        }
+    }
+
+    // Когда фокус потерян на уровне Root, фоллбэк разрешён и находит действие через контекст PinterestViewer.
+    assert!(context_stack_allows_viewer_fallback(&[]));
+    assert!(context_stack_allows_viewer_fallback(std::slice::from_ref(&root_ctx)));
+    assert!(!context_stack_allows_viewer_fallback(&viewer_stack));
+    assert!(!context_stack_allows_viewer_fallback(&nested_input_stack));
+    assert!(!context_stack_allows_viewer_fallback(&[
+        root_ctx.clone(),
+        KeyContext::parse("Dialog").unwrap(),
+    ]));
+    assert!(!context_stack_allows_viewer_fallback(&[
+        root_ctx,
+        KeyContext::parse("PopupMenu").unwrap(),
+    ]));
+
+    assert!(is_pinterest_viewer_action(&PrevTab));
+    assert!(is_pinterest_viewer_action(&NextTab));
+    assert!(is_pinterest_viewer_action(&ZoomIn));
+    assert!(is_pinterest_viewer_action(&ZoomOut));
+    assert!(is_pinterest_viewer_action(&ZoomReset));
+    assert!(is_pinterest_viewer_action(&ZoomActualSize));
+    assert!(!is_pinterest_viewer_action(&Quit));
+
+    // Шорткаты масштаба (Cmd+= / Cmd+- / Cmd+0 / Cmd+Option+0) распознаются во всех контекстах.
+    let zoom_in_eq = Keystroke::parse("cmd-=").unwrap();
+    let zoom_in_plus = Keystroke::parse("cmd-+").unwrap();
+    let zoom_out = Keystroke::parse("cmd--").unwrap();
+    let zoom_reset = Keystroke::parse("cmd-0").unwrap();
+    let zoom_native = Keystroke::parse("cmd-alt-0").unwrap();
+
+    for key in [&zoom_in_eq, &zoom_in_plus] {
+        let (bindings, _) = keymap.bindings_for_input(std::slice::from_ref(key), &viewer_stack);
+        assert!(
+            bindings.iter().any(|b| b.action().as_any().is::<ZoomIn>()),
+            "expected ZoomIn for {:?}",
+            key
+        );
+    }
+    let (bindings, _) = keymap.bindings_for_input(std::slice::from_ref(&zoom_out), &viewer_stack);
+    assert!(bindings.iter().any(|b| b.action().as_any().is::<ZoomOut>()));
+    let (bindings, _) = keymap.bindings_for_input(std::slice::from_ref(&zoom_reset), &viewer_stack);
+    assert!(bindings.iter().any(|b| b.action().as_any().is::<ZoomReset>()));
+    let (bindings, _) = keymap.bindings_for_input(std::slice::from_ref(&zoom_native), &viewer_stack);
+    assert!(bindings.iter().any(|b| b.action().as_any().is::<ZoomActualSize>()));
 }
