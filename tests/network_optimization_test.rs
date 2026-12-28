@@ -1,7 +1,12 @@
+use gpin::api::retry::{
+    RetryConfig, compute_retry_delay, execute_with_backoff, parse_retry_after_header,
+    should_retry_http_status,
+};
 use gpin::api::{DEFAULT_MAX_CONCURRENT_IMAGES, PinterestClient};
 use gpin::cache::{AppCache, CacheBucket, CacheLimits};
 use gpin::models::PinData;
 use gpin::state::tabs::should_reuse_preview_as_original;
+use reqwest::StatusCode;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -415,4 +420,127 @@ fn board_pin_previews_save_separately_and_general_eviction_does_not_remove_them(
     );
 
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn retry_policy_parses_headers_calculates_backoff_and_retries_http_requests() {
+    assert!(should_retry_http_status(StatusCode::TOO_MANY_REQUESTS));
+    assert!(should_retry_http_status(StatusCode::SERVICE_UNAVAILABLE));
+    assert!(should_retry_http_status(StatusCode::REQUEST_TIMEOUT));
+    assert!(!should_retry_http_status(StatusCode::NOT_FOUND));
+    assert!(!should_retry_http_status(StatusCode::UNAUTHORIZED));
+
+    assert_eq!(parse_retry_after_header("2"), Some(Duration::from_secs(2)));
+    assert_eq!(
+        parse_retry_after_header(" 0.5 "),
+        Some(Duration::from_millis(500))
+    );
+    assert_eq!(parse_retry_after_header("invalid"), None);
+
+    let cfg = RetryConfig {
+        max_retries: 2,
+        initial_delay: Duration::from_millis(100),
+        max_delay: Duration::from_millis(500),
+        max_retry_after: Duration::from_secs(2),
+        backoff_factor: 2,
+    };
+    assert_eq!(compute_retry_delay(&cfg, 0, None), Duration::from_millis(100));
+    assert_eq!(compute_retry_delay(&cfg, 1, None), Duration::from_millis(200));
+    assert_eq!(compute_retry_delay(&cfg, 4, None), Duration::from_millis(500));
+    assert_eq!(
+        compute_retry_delay(&cfg, 0, Some(Duration::from_secs(5))),
+        Duration::from_secs(2)
+    );
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        let fast_cfg = RetryConfig {
+            max_retries: 2,
+            initial_delay: Duration::from_millis(5),
+            max_delay: Duration::from_millis(20),
+            max_retry_after: Duration::from_millis(30),
+            backoff_factor: 2,
+        };
+        // 429 с Retry-After и 503 повторяются до успеха; 404 не повторяется
+        let backoff_attempts = Arc::new(AtomicUsize::new(0));
+        let val = execute_with_backoff(
+            &fast_cfg,
+            {
+                let attempts = Arc::clone(&backoff_attempts);
+                move |_| {
+                    let attempts = Arc::clone(&attempts);
+                    async move {
+                        let n = attempts.fetch_add(1, Ordering::SeqCst);
+                        match n {
+                            0 => Err((StatusCode::TOO_MANY_REQUESTS, Some(Duration::from_millis(2)))),
+                            1 => Err((StatusCode::SERVICE_UNAVAILABLE, None)),
+                            _ => Ok("recovered"),
+                        }
+                    }
+                }
+            },
+            |res| match res {
+                Err((status, retry_after)) if should_retry_http_status(*status) => {
+                    Some(*retry_after)
+                }
+                _ => None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(val, "recovered");
+        assert_eq!(backoff_attempts.load(Ordering::SeqCst), 3);
+
+        // Постоянная клиентская ошибка (404) завершается с первой попытки без повторов
+        let permanent_attempts = Arc::new(AtomicUsize::new(0));
+        let permanent_err = execute_with_backoff(
+            &fast_cfg,
+            {
+                let attempts = Arc::clone(&permanent_attempts);
+                move |_| {
+                    let attempts = Arc::clone(&attempts);
+                    async move {
+                        attempts.fetch_add(1, Ordering::SeqCst);
+                        Err::<&str, StatusCode>(StatusCode::NOT_FOUND)
+                    }
+                }
+            },
+            |res| match res {
+                Err(status) if should_retry_http_status(*status) => Some(None),
+                _ => None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(permanent_err, StatusCode::NOT_FOUND);
+        assert_eq!(permanent_attempts.load(Ordering::SeqCst), 1);
+
+        // При исчерпании max_retries возвращается последняя ошибка
+        let exhausted_attempts = Arc::new(AtomicUsize::new(0));
+        let exhausted_err = execute_with_backoff(
+            &fast_cfg,
+            {
+                let attempts = Arc::clone(&exhausted_attempts);
+                move |_| {
+                    let attempts = Arc::clone(&attempts);
+                    async move {
+                        attempts.fetch_add(1, Ordering::SeqCst);
+                        Err::<&str, StatusCode>(StatusCode::BAD_GATEWAY)
+                    }
+                }
+            },
+            |res| match res {
+                Err(status) if should_retry_http_status(*status) => Some(None),
+                _ => None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(exhausted_err, StatusCode::BAD_GATEWAY);
+        assert_eq!(exhausted_attempts.load(Ordering::SeqCst), 3);
+    });
 }

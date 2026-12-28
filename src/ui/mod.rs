@@ -6,6 +6,7 @@ pub mod feed;
 pub mod feed_delegate;
 pub mod pin_actions;
 pub mod recs_grid;
+pub mod settings_modal;
 pub mod sidebar;
 pub mod status_bar;
 pub mod tab_bar;

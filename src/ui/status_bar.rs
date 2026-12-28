@@ -1,4 +1,5 @@
 use crate::state::PinterestApp;
+use crate::state::feed::filtered_feed_indices;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::*;
@@ -10,13 +11,26 @@ pub fn format_status_bar_shown_label(
     is_authenticated: bool,
     is_loading_feed: bool,
 ) -> String {
-    if !is_authenticated && feed_count == 0 {
+    format_status_bar_shown_label_with_filter(feed_count, feed_count, false, is_authenticated, is_loading_feed)
+}
+
+pub fn format_status_bar_shown_label_with_filter(
+    visible_count: usize,
+    total_count: usize,
+    filter_active: bool,
+    is_authenticated: bool,
+    is_loading_feed: bool,
+) -> String {
+    if !is_authenticated && total_count == 0 {
         return "Не авторизован".to_string();
     }
-    if is_loading_feed && feed_count == 0 {
+    if is_loading_feed && total_count == 0 {
         return "Загрузка ленты...".to_string();
     }
-    format!("Показано: {feed_count}")
+    if filter_active {
+        return format!("Фильтр: {visible_count} из {total_count}");
+    }
+    format!("Показано: {total_count}")
 }
 
 pub fn render_app_status_bar(app: &PinterestApp, cx: &App) -> impl IntoElement {
@@ -39,8 +53,17 @@ pub fn render_app_status_bar(app: &PinterestApp, cx: &App) -> impl IntoElement {
         cx.theme().foreground
     };
 
-    let shown_label = format_status_bar_shown_label(
-        app.feed_items.len(),
+    let total_count = app.feed_items.len();
+    let filter_active = !app.local_filter_query.trim().is_empty();
+    let visible_count = if filter_active {
+        filtered_feed_indices(&app.feed_items, &app.local_filter_query).len()
+    } else {
+        total_count
+    };
+    let shown_label = format_status_bar_shown_label_with_filter(
+        visible_count,
+        total_count,
+        filter_active,
         app.is_authenticated,
         app.is_loading_feed,
     );

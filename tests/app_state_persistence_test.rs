@@ -1,8 +1,9 @@
 use gpin::cache::AppCache;
-use gpin::models::{Board, PinData, SavedAppState, SavedTabState};
+use gpin::models::{AppThemePreference, Board, PinData, SavedAppState, SavedTabState};
 use gpin::state::resolve_selected_board_id;
 use gpin::state::tabs::{
-    SavePinOutcome, default_pin_save_dir, execute_pin_save, prepare_pin_save_prompt_args_with_dir,
+    SavePinOutcome, default_pin_save_dir, execute_pin_save,
+    prepare_pin_save_prompt_args_with_dir, resolve_preferred_pin_save_dir,
 };
 use std::path::PathBuf;
 
@@ -68,6 +69,9 @@ fn app_state_roundtrip_saves_board_open_pins_active_pin_and_dialog_dir() {
         active_pin_id: Some("202".into()),
         active_tab_idx: Some(1),
         last_save_dir: Some(save_dir.clone()),
+        default_save_dir: Some(save_dir.clone()),
+        theme_preference: gpin::models::AppThemePreference::Dark,
+        search_history: vec!["bauhaus".into(), "ceramic lamp".into()],
     };
 
     cache.save_app_state(&state).unwrap();
@@ -166,6 +170,53 @@ fn dialog_save_dir_uses_last_existing_dir_and_falls_back_when_removed() {
     assert_eq!(
         cache.existing_cached_image("https://i.pinimg.com/474x/missing.jpg"),
         None
+    );
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn preferred_pin_save_dir_prioritizes_default_save_dir_over_last_save_dir() {
+    let (_cache, root) = temp_cache("preferred_dir");
+    let default_dir = root.join("default_exports");
+    let last_dir = root.join("last_exports");
+    let src = root.join("orig.png");
+    std::fs::create_dir_all(&default_dir).unwrap();
+    std::fs::create_dir_all(&last_dir).unwrap();
+    std::fs::write(&src, b"png").unwrap();
+
+    assert_eq!(
+        resolve_preferred_pin_save_dir(Some(&default_dir), Some(&last_dir)),
+        Some(default_dir.as_path())
+    );
+    assert_eq!(
+        resolve_preferred_pin_save_dir(None, Some(&last_dir)),
+        Some(last_dir.as_path())
+    );
+
+    let (chosen1, _) = prepare_pin_save_prompt_args_with_dir(
+        "77",
+        &src,
+        resolve_preferred_pin_save_dir(Some(&default_dir), Some(&last_dir)),
+    );
+    assert_eq!(chosen1, default_dir);
+
+    std::fs::remove_dir_all(&default_dir).unwrap();
+    assert_eq!(
+        resolve_preferred_pin_save_dir(Some(&default_dir), Some(&last_dir)),
+        Some(last_dir.as_path())
+    );
+
+    std::fs::remove_dir_all(&last_dir).unwrap();
+    let (chosen_fallback, _) = prepare_pin_save_prompt_args_with_dir(
+        "77",
+        &src,
+        resolve_preferred_pin_save_dir(Some(&default_dir), Some(&last_dir)),
+    );
+    assert_eq!(chosen_fallback, default_pin_save_dir());
+    assert_eq!(
+        serde_json::from_str::<SavedAppState>("{}").unwrap().theme_preference,
+        AppThemePreference::System
     );
 
     let _ = std::fs::remove_dir_all(root);

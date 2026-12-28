@@ -1,6 +1,7 @@
-use gpin::cache::{AppCache, CacheBucket, CacheLimits};
+use gpin::cache::{AppCache, CacheBucket, CacheLimits, format_bytes_human};
 use gpin::models::{
-    Board, BoardSection, BoardSelectionTarget, BoardsSidebarTab, FeedType, PinData, SavedAppState,
+    AppThemePreference, Board, BoardSection, BoardSelectionTarget, BoardsSidebarTab, FeedType,
+    PinData, SavedAppState,
 };
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -66,12 +67,21 @@ fn pin_display_title_follows_priority_and_include_description_flag() {
 fn feed_type_and_saved_app_state_serde_work_cleanly() {
     assert_eq!(FeedType::BoardPins.as_str(), "pins");
     assert_eq!(FeedType::SectionPins.as_str(), "section_pins");
+    assert_eq!(FeedType::Homefeed.as_str(), "homefeed");
     assert_eq!(FeedType::Recommendations.as_str(), "recs");
     assert_eq!(FeedType::Search.as_str(), "search");
 
     let encoded = serde_json::to_string(&FeedType::Recommendations).unwrap();
     let decoded: FeedType = serde_json::from_str(&encoded).unwrap();
     assert_eq!(decoded, FeedType::Recommendations);
+
+    let encoded_hf = serde_json::to_string(&FeedType::Homefeed).unwrap();
+    let decoded_hf: FeedType = serde_json::from_str(&encoded_hf).unwrap();
+    assert_eq!(decoded_hf, FeedType::Homefeed);
+
+    let encoded_theme = serde_json::to_string(&AppThemePreference::Light).unwrap();
+    let decoded_theme: AppThemePreference = serde_json::from_str(&encoded_theme).unwrap();
+    assert_eq!(decoded_theme, AppThemePreference::Light);
 
     let encoded_sec = serde_json::to_string(&FeedType::SectionPins).unwrap();
     let decoded_sec: FeedType = serde_json::from_str(&encoded_sec).unwrap();
@@ -494,4 +504,89 @@ fn os_storage_dirs_resolve_per_platform_and_migrate_legacy_files() {
     assert!(migrated_cache.board_feeds_dir.join("b1_pins.json").is_file());
 
     let _ = std::fs::remove_dir_all(sandbox);
+}
+
+#[test]
+fn keychain_policy_disables_keychain_in_debug_and_respects_env_override() {
+    // Release на macOS/Windows использует связку ключей, debug — нет (без диалога пароля).
+    assert!(!AppCache::should_use_os_keychain_for(true, true, None));
+    assert!(AppCache::should_use_os_keychain_for(true, false, None));
+    assert!(!AppCache::should_use_os_keychain_for(false, false, None));
+
+    // Явный env-переопределитель GPIN_USE_KEYCHAIN управляет в обоих режимах на поддерживаемых ОС.
+    assert!(AppCache::should_use_os_keychain_for(true, true, Some("1")));
+    assert!(AppCache::should_use_os_keychain_for(
+        true,
+        true,
+        Some("true")
+    ));
+    assert!(AppCache::should_use_os_keychain_for(true, true, Some("yes")));
+    assert!(!AppCache::should_use_os_keychain_for(
+        true,
+        false,
+        Some("0")
+    ));
+    assert!(!AppCache::should_use_os_keychain_for(
+        true,
+        false,
+        Some("false")
+    ));
+    assert!(!AppCache::should_use_os_keychain_for(
+        true,
+        false,
+        Some("no")
+    ));
+    assert!(!AppCache::should_use_os_keychain_for(
+        false,
+        false,
+        Some("1")
+    ));
+}
+
+#[test]
+fn cache_summary_and_selective_clear_operations_work() {
+    let (cache, root) = temp_cache("summary_clear");
+
+    assert_eq!(format_bytes_human(512), "512 Б");
+    assert_eq!(format_bytes_human(2048), "2.0 КБ");
+    assert_eq!(format_bytes_human(5 * 1024 * 1024), "5.0 МБ");
+
+    let gen_img = cache.image_path_for_url("https://i.pinimg.com/474x/gen.jpg");
+    std::fs::write(&gen_img, vec![1u8; 400]).unwrap();
+    let board_img = cache.image_path_for_url_in(
+        CacheBucket::BoardPins,
+        "https://i.pinimg.com/474x/board.jpg",
+    );
+    std::fs::write(&board_img, vec![2u8; 500]).unwrap();
+
+    let rec_pin = make_pin("r1", "Rec", "", "B", "A");
+    let board_pin = make_pin("b1", "Board", "", "B", "A");
+    cache.append_feed("b_main", FeedType::Recommendations.as_str(), &[rec_pin]);
+    cache.append_feed("b_main", FeedType::BoardPins.as_str(), &[board_pin]);
+    // BoardPins кэш также загружается; clear_general_cache не должен удалять ни board_images, ни board_feeds
+    let summary = cache.cache_summary();
+    assert_eq!(summary.general_images.files, 1);
+    assert_eq!(summary.general_images.bytes, 400);
+    assert_eq!(summary.general_feeds.files, 1);
+    assert_eq!(summary.board_images.files, 1);
+    assert_eq!(summary.board_images.bytes, 500);
+    assert_eq!(summary.board_feeds.files, 1);
+    assert_eq!(summary.total_files(), 4);
+
+    // Очистка общего кэша удаляет рекомендации и общий кэш, но не трогает кэш досок
+    let report_gen = cache.clear_general_cache();
+    assert_eq!(report_gen.evicted_files, 2);
+    let after_gen = cache.cache_summary();
+    assert_eq!(after_gen.total_general_bytes(), 0);
+    assert_eq!(after_gen.board_images.files, 1);
+    assert_eq!(after_gen.board_feeds.files, 1);
+
+    // Очистка всего кэша удаляет и кэш досок
+    let report_all = cache.clear_all_caches();
+    assert_eq!(report_all.evicted_files, 2);
+    let after_all = cache.cache_summary();
+    assert_eq!(after_all.total_files(), 0);
+    assert_eq!(after_all.total_bytes(), 0);
+
+    let _ = std::fs::remove_dir_all(root);
 }

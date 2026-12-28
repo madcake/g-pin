@@ -555,6 +555,7 @@ pub fn render_zoom_viewer(
                                 .outline()
                                 .xsmall()
                                 .label("−")
+                                .tooltip("Уменьшить масштаб (⌘-)")
                                 .on_click(move |_, _, cx| {
                                     _ = weak_zoom_out.update(cx, |state, cx| {
                                         state.adjust_active_tab_zoom(-0.25, None, cx);
@@ -566,6 +567,7 @@ pub fn render_zoom_viewer(
                                 .ghost()
                                 .xsmall()
                                 .label(zoom_percent)
+                                .tooltip("Сбросить масштаб 100% (⌘0)")
                                 .on_click(move |_, _, cx| {
                                     _ = weak_zoom_reset.update(cx, |state, cx| {
                                         state.adjust_active_tab_zoom(0.0, Some(1.0), cx);
@@ -577,6 +579,7 @@ pub fn render_zoom_viewer(
                                 .outline()
                                 .xsmall()
                                 .label("+")
+                                .tooltip("Увеличить масштаб (⌘+)")
                                 .on_click(move |_, _, cx| {
                                     _ = weak_zoom_in.update(cx, |state, cx| {
                                         state.adjust_active_tab_zoom(0.25, None, cx);
@@ -589,6 +592,7 @@ pub fn render_zoom_viewer(
                                 .xsmall()
                                 .label("1:1")
                                 .disabled(native_zoom.is_none())
+                                .tooltip("Нативный масштаб 1:1 (⌘⌥0)")
                                 .when(is_native_active, |b| b.primary())
                                 .on_click(move |_, _, cx| {
                                     _ = weak_zoom_native.update(cx, |state, cx| {
@@ -601,6 +605,7 @@ pub fn render_zoom_viewer(
                                 .outline()
                                 .xsmall()
                                 .label("200%")
+                                .tooltip("Переключить масштаб 200%")
                                 .when((target_zoom - 2.0).abs() < 0.05, |b| b.primary())
                                 .on_click(move |_, _, cx| {
                                     let target = if (target_zoom - 2.0).abs() < 0.05 {

@@ -114,6 +114,7 @@ impl PinData {
 pub enum FeedType {
     BoardPins,
     SectionPins,
+    Homefeed,
     Recommendations,
     Search,
 }
@@ -123,10 +124,19 @@ impl FeedType {
         match self {
             FeedType::BoardPins => "pins",
             FeedType::SectionPins => "section_pins",
+            FeedType::Homefeed => "homefeed",
             FeedType::Recommendations => "recs",
             FeedType::Search => "search",
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AppThemePreference {
+    #[default]
+    System,
+    Light,
+    Dark,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,6 +181,12 @@ pub struct SavedAppState {
     pub active_tab_idx: Option<usize>,
     #[serde(default)]
     pub last_save_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub default_save_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub search_history: Vec<String>,
+    #[serde(default)]
+    pub theme_preference: AppThemePreference,
 }
 
 #[derive(Clone, Debug, PartialEq)]

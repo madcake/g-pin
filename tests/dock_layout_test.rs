@@ -15,8 +15,8 @@ use gpin::ui::dock_panels::{
     boards_panel_title_for_tab, clamp_split_sizes_to_mins, clamp_workspace_dock_state,
     default_workspace_dock_state, editor_panel_title,
     extract_restored_panel_widths, min_width_for_panel, min_width_for_panel_state,
-    pin_details_panel_title, recommendations_panel_title, should_update_feed_panel_width,
-    validate_workspace_dock_state,
+    pin_details_panel_title, recommendations_panel_title, resolve_horizontal_split_update,
+    should_update_feed_panel_width, validate_workspace_dock_state,
 };
 use std::path::PathBuf;
 
@@ -532,5 +532,82 @@ fn dock_min_widths_clamp_restored_docks_and_center_splits_accurately() {
     assert_eq!(
         extract_restored_panel_widths(&cramped),
         (Some(FEED_PANEL_MIN_WIDTH), Some(RIGHT_DOCK_MIN_WIDTH))
+    );
+}
+
+#[test]
+fn live_horizontal_split_enforces_min_widths_even_with_flex_slot_or_silent_rescale() {
+    let mins = [FEED_PANEL_MIN_WIDTH, EDITOR_PANEL_MIN_WIDTH];
+
+    // 1. Стартовый layout [Some(380), None] до первого измерения (area_center_width = 0)
+    // не должен превращать None в Some(px(0.0)).
+    assert_eq!(
+        resolve_horizontal_split_update(&[Some(px(380.0)), None], None, &mins, 0.0),
+        None
+    );
+
+    // 2. Если дерево хранит гибкий второй слот (None), а на экране лента сжалась ниже 280px,
+    // обновление выправляет живые размеры без потери ширины контейнера.
+    let shrunk_feed = resolve_horizontal_split_update(
+        &[Some(px(380.0)), None],
+        Some(&[180.0, 520.0]),
+        &mins,
+        700.0,
+    )
+    .expect("shrunk live feed width should be clamped");
+    assert_eq!(
+        shrunk_feed,
+        (
+            vec![Some(px(FEED_PANEL_MIN_WIDTH)), Some(px(700.0 - FEED_PANEL_MIN_WIDTH))],
+            false,
+        )
+    );
+
+    // 3. Если ResizableState сохранил неактуальные размеры и не успел отдать контейнер целиком,
+    // остаток (590 - 380 = 210 < 280) распределяется и зажимается к [310, 280].
+    let cramped_flex_editor = resolve_horizontal_split_update(
+        &[Some(px(380.0)), None],
+        Some(&[380.0, 100.0]),
+        &mins,
+        590.0,
+    )
+    .expect("under-allocated flex editor should borrow from feed down to min width");
+    assert_eq!(
+        cramped_flex_editor,
+        (
+            vec![
+                Some(px(590.0 - EDITOR_PANEL_MIN_WIDTH)),
+                Some(px(EDITOR_PANEL_MIN_WIDTH)),
+            ],
+            false,
+        )
+    );
+
+    // 4. Если после adjust_to_container_size живой ResizableState сжался,
+    // а PaneTree уже совпадает с target [280, 320], возвращается флаг сброса кэша = true.
+    let silent_rescale = resolve_horizontal_split_update(
+        &[Some(px(FEED_PANEL_MIN_WIDTH)), Some(px(320.0))],
+        Some(&[190.0, 410.0]),
+        &mins,
+        600.0,
+    )
+    .expect("silent rescale below min width must force reconcile");
+    assert_eq!(
+        silent_rescale,
+        (
+            vec![Some(px(FEED_PANEL_MIN_WIDTH)), Some(px(320.0))],
+            true,
+        )
+    );
+
+    // 5. Когда обе панели в пределах минимумов, лишних обновлений нет.
+    assert_eq!(
+        resolve_horizontal_split_update(
+            &[Some(px(380.0)), Some(px(420.0))],
+            Some(&[380.0, 420.0]),
+            &mins,
+            800.0,
+        ),
+        None
     );
 }

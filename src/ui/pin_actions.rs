@@ -5,7 +5,9 @@ use gpui_kit::component::button::*;
 use gpui_kit::component::select::Select;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::{ClipboardItem, Image, ImageFormat};
 use gpui_kit::*;
+use std::path::Path;
 
 pub fn can_delete_pin_in_details(app: &PinterestApp, tab: &OpenPinTab) -> bool {
     tab.is_board_pin && app.selected_own_board().is_some()
@@ -20,6 +22,95 @@ pub fn format_pin_metadata_line(tab: &OpenPinTab) -> String {
     )
 }
 
+pub fn sanitize_external_http_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    matches!(parsed.scheme(), "http" | "https").then(|| parsed.to_string())
+}
+
+pub fn format_source_domain(raw_link: &str) -> Option<(String, String)> {
+    let normalized = sanitize_external_http_url(raw_link)?;
+    let parsed = reqwest::Url::parse(&normalized).ok()?;
+    let host = parsed.host_str()?.trim_start_matches("www.");
+    if host.is_empty() {
+        None
+    } else {
+        Some((normalized, host.to_string()))
+    }
+}
+
+pub fn image_format_from_bytes_and_path(bytes: &[u8], path: &Path) -> ImageFormat {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return ImageFormat::Png;
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return ImageFormat::Jpeg;
+    }
+    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        return ImageFormat::Webp;
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return ImageFormat::Gif;
+    }
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => ImageFormat::Png,
+        Some("webp") => ImageFormat::Webp,
+        Some("gif") => ImageFormat::Gif,
+        _ => ImageFormat::Jpeg,
+    }
+}
+
+fn copy_text_to_clipboard(
+    text: String,
+    feedback: &'static str,
+    weak_app: &WeakEntity<PinterestApp>,
+    cx: &mut App,
+) {
+    cx.write_to_clipboard(ClipboardItem::new_string(text));
+    _ = weak_app.update(cx, |state, cx| {
+        state.set_status(feedback);
+        cx.notify();
+    });
+}
+
+fn copy_image_file_to_clipboard(
+    path: &Path,
+    weak_app: &WeakEntity<PinterestApp>,
+    cx: &mut App,
+) {
+    match std::fs::read(path) {
+        Ok(bytes) if !bytes.is_empty() => {
+            let format = image_format_from_bytes_and_path(&bytes, path);
+            let image = Image::from_bytes(format, bytes);
+            cx.write_to_clipboard(ClipboardItem::new_image(&image));
+            _ = weak_app.update(cx, |state, cx| {
+                state.set_status("Изображение скопировано в буфер обмена");
+                cx.notify();
+            });
+        }
+        Ok(_) => {
+            _ = weak_app.update(cx, |state, cx| {
+                state.set_error_status("Файл изображения пуст");
+                cx.notify();
+            });
+        }
+        Err(err) => {
+            _ = weak_app.update(cx, |state, cx| {
+                state.set_error_status(format!("Не удалось прочитать изображение: {err}"));
+                cx.notify();
+            });
+        }
+    }
+}
+
 pub fn render_pin_actions_and_meta(
     app: &PinterestApp,
     app_entity: &Entity<PinterestApp>,
@@ -28,12 +119,19 @@ pub fn render_pin_actions_and_meta(
 ) -> impl IntoElement {
     let weak_repin = app_entity.downgrade();
     let weak_save = app_entity.downgrade();
+    let weak_copy_img = app_entity.downgrade();
+    let weak_copy_url = app_entity.downgrade();
+    let weak_copy_id = app_entity.downgrade();
     let weak_req_del = app_entity.downgrade();
     let repin_pin_id = tab.pin.id.clone();
     let delete_pin_id = tab.pin.id.clone();
     let save_pin_id = tab.pin.id.clone();
+    let copy_pin_id = tab.pin.id.clone();
     let display_img = tab.orig_path.clone().or_else(|| tab.preview_path.clone());
+    let copy_img_path = display_img.clone();
     let open_pin_url = tab.pin.pin_url.clone();
+    let copy_pin_url = tab.pin.pin_url.clone();
+    let source_link = format_source_domain(&tab.pin.link);
     let is_repinning = app.repinning_pin_id.as_deref() == Some(tab.pin.id.as_str());
     let any_repinning = app.repinning_pin_id.is_some();
     let is_deleting = app.deleting_pin_id.as_deref() == Some(tab.pin.id.as_str());
@@ -65,6 +163,7 @@ pub fn render_pin_actions_and_meta(
                         .icon(IconName::Plus)
                         .loading(is_repinning)
                         .disabled(any_repinning || any_deleting)
+                        .tooltip("Сохранить пин на выбранную доску")
                         .label(if is_repinning {
                             "Сохранение..."
                         } else {
@@ -78,7 +177,7 @@ pub fn render_pin_actions_and_meta(
                         }),
                 ),
         )
-        // Скачать оригинал / Открыть в браузере / Удалить с доски
+        // Действия: Скачать / Копировать фото / В браузере / Копировать URL / Источник / Удалить
         .child(
             div()
                 .h_flex()
@@ -90,6 +189,7 @@ pub fn render_pin_actions_and_meta(
                         .small()
                         .icon(IconName::ArrowDown)
                         .label("Скачать оригинал")
+                        .tooltip("Сохранить файл на диск (⌘S)")
                         .on_click(move |_, _, cx| {
                             let pin_id = save_pin_id.clone();
                             let src = display_img.clone();
@@ -99,15 +199,59 @@ pub fn render_pin_actions_and_meta(
                         }),
                 )
                 .child(
+                    Button::new("btn-copy-image")
+                        .outline()
+                        .small()
+                        .icon(IconName::Copy)
+                        .label("Копировать фото")
+                        .disabled(copy_img_path.is_none())
+                        .tooltip("Скопировать изображение пина в буфер обмена")
+                        .on_click(move |_, _, cx| {
+                            if let Some(ref path) = copy_img_path {
+                                copy_image_file_to_clipboard(path, &weak_copy_img, cx);
+                            }
+                        }),
+                )
+                .child(
                     Button::new("btn-open-browser")
                         .outline()
                         .small()
                         .icon(IconName::ExternalLink)
                         .label("В браузере")
+                        .tooltip("Открыть страницу пина на Pinterest")
                         .on_click(move |_, _, cx| {
                             cx.open_url(&open_pin_url);
                         }),
                 )
+                .child(
+                    Button::new("btn-copy-pin-url")
+                        .outline()
+                        .small()
+                        .icon(IconName::Copy)
+                        .label("Копировать URL")
+                        .tooltip("Скопировать ссылку на пин")
+                        .on_click(move |_, _, cx| {
+                            copy_text_to_clipboard(
+                                copy_pin_url.clone(),
+                                "Ссылка на пин скопирована",
+                                &weak_copy_url,
+                                cx,
+                            );
+                        }),
+                )
+                .when_some(source_link, |row, (source_url, domain)| {
+                    row.child(
+                        Button::new("btn-open-source-link")
+                            .outline()
+                            .small()
+                            .icon(IconName::Globe)
+                            .label(format!("Источник: {}", domain))
+                            .tooltip(source_url.clone())
+                            .on_click(move |_, _, cx| {
+                                cx.open_url(&source_url);
+                            }),
+                    )
+                })
                 .when(show_delete_btn, |row| {
                     row.child(
                         Button::new(delete_btn_id)
@@ -116,6 +260,7 @@ pub fn render_pin_actions_and_meta(
                             .icon(IconName::Delete)
                             .loading(is_deleting)
                             .disabled(any_deleting || any_repinning)
+                            .tooltip("Удалить пин с текущей доски (⌘⌫)")
                             .label(if is_deleting {
                                 "Удаление..."
                             } else {
@@ -146,11 +291,37 @@ pub fn render_pin_actions_and_meta(
         })
         .child(
             div()
+                .h_flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
                 .p_2()
                 .rounded_md()
                 .bg(cx.theme().secondary)
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(format_pin_metadata_line(tab)),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format_pin_metadata_line(tab)),
+                )
+                .child(
+                    Button::new("btn-copy-pin-id")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Copy)
+                        .label(format!("ID: {}", copy_pin_id))
+                        .tooltip("Скопировать ID пина")
+                        .on_click(move |_, _, cx| {
+                            copy_text_to_clipboard(
+                                copy_pin_id.clone(),
+                                "ID пина скопирован",
+                                &weak_copy_id,
+                                cx,
+                            );
+                        }),
+                ),
         )
 }

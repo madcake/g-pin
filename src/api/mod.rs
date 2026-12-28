@@ -1,6 +1,7 @@
 pub mod boards;
 pub mod mutations;
 pub mod parser;
+pub mod retry;
 
 use crate::cache::{AppCache, CacheBucket};
 use anyhow::{anyhow, Result};

@@ -1,10 +1,11 @@
 use gpin::api::boards::{
     parse_authenticated_user_response, parse_board_feed_response, parse_board_following_response,
-    parse_board_sections_response, parse_boards_response, parse_search_pins_response,
-    parse_user_following_response,
+    parse_board_sections_response, parse_boards_response, parse_homefeed_response,
+    parse_search_pins_response, parse_user_following_response,
 };
 use gpin::api::mutations::{
-    parse_mutation_response, CREATE_PIN_ENDPOINT, DELETE_PIN_ENDPOINT, REPIN_ENDPOINT,
+    image_mime_for_path, parse_mutation_response, parse_upload_image_response, CREATE_PIN_ENDPOINT,
+    DELETE_PIN_ENDPOINT, REPIN_ENDPOINT, UPLOAD_IMAGE_ENDPOINT,
 };
 use gpin::api::PinterestClient;
 use gpin::cache::AppCache;
@@ -884,6 +885,85 @@ fn mutations_build_expected_requests_and_handle_status_codes() {
     )
     .is_err());
 
+    // Локальная загрузка изображения и создание пина с method="uploaded"
+    assert_eq!(UPLOAD_IMAGE_ENDPOINT, "https://www.pinterest.com/upload-image/");
+    assert_eq!(image_mime_for_path(&root.join("a.JPG")).unwrap(), "image/jpeg");
+    assert_eq!(image_mime_for_path(&root.join("a.png")).unwrap(), "image/png");
+    assert_eq!(image_mime_for_path(&root.join("a.webp")).unwrap(), "image/webp");
+    assert_eq!(image_mime_for_path(&root.join("a.gif")).unwrap(), "image/gif");
+    assert!(image_mime_for_path(&root.join("a.svg")).is_err());
+
+    assert_eq!(
+        parse_upload_image_response(
+            StatusCode::OK,
+            r#"{"success":true,"image_url":"https://i.pinimg.com/uploaded/abc.jpg"}"#
+        )
+        .unwrap(),
+        "https://i.pinimg.com/uploaded/abc.jpg"
+    );
+    assert!(parse_upload_image_response(
+        StatusCode::UNAUTHORIZED,
+        r#"{"error":"Authentication failed"}"#
+    )
+    .is_err());
+    assert!(parse_upload_image_response(StatusCode::OK, r#"{"success":false}"#).is_err());
+
+    std::fs::create_dir_all(&root).unwrap();
+    let local_img = root.join("upload_sample.png");
+    std::fs::write(&local_img, b"\x89PNG\r\n\x1a\nfake_png_payload").unwrap();
+
+    rt.block_on(async {
+        let mut step = 0usize;
+        client
+            .create_pin_from_local_file_with(
+                UPLOAD_IMAGE_ENDPOINT,
+                CREATE_PIN_ENDPOINT,
+                "board_7",
+                &local_img,
+                "Local Title",
+                "Local Desc",
+                "",
+                move |req| {
+                    step += 1;
+                    let current = step;
+                    async move {
+                        if current == 1 {
+                            assert_eq!(req.method(), reqwest::Method::POST);
+                            assert_eq!(req.url().path(), "/upload-image/");
+                            assert_eq!(req.headers()["x-upload-source"], "partner_uploader");
+                            let ct = req.headers()[reqwest::header::CONTENT_TYPE]
+                                .to_str()
+                                .unwrap();
+                            assert!(ct.starts_with("multipart/form-data"));
+                            Ok((
+                                StatusCode::OK,
+                                json!({
+                                    "success": true,
+                                    "image_url": "https://i.pinimg.com/uploaded/xyz.png"
+                                })
+                                .to_string(),
+                            ))
+                        } else {
+                            assert_eq!(req.url().path(), "/resource/PinResource/create/");
+                            let body =
+                                std::str::from_utf8(req.body().unwrap().as_bytes().unwrap())
+                                    .unwrap();
+                            assert!(body.contains("uploaded"));
+                            assert!(body.contains("https%3A%2F%2Fi.pinimg.com%2Fuploaded%2Fxyz.png"));
+                            assert!(body.contains("Local+Title"));
+                            Ok((
+                                StatusCode::OK,
+                                json!({ "resource_response": { "data": { "id": "local_pin_1" } } })
+                                    .to_string(),
+                            ))
+                        }
+                    }
+                },
+            )
+            .await
+            .unwrap();
+    });
+
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -1013,6 +1093,82 @@ fn session_verification_and_username_autodetect_work_end_to_end() {
         r#"{"resource_response":{"error":{"message":"Not authenticated"}}}"#
     )
     .is_err());
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn homefeed_request_and_response_handle_bookmarks_and_skip_end() {
+    let (cache, root) = temp_cache("homefeed_e2e");
+    let client = PinterestClient::new(
+        "alice".into(),
+        "csrftoken=csrf123; _pinterest_sess=abc".into(),
+        cache,
+    )
+    .unwrap();
+
+    assert!(
+        client
+            .build_homefeed_request("https://mock.pinterest.local", Some("-end-"))
+            .unwrap()
+            .is_none()
+    );
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        let (pins, next_bm) = client
+            .fetch_homefeed_with("https://mock.pinterest.local", Some("bm_1".to_string()), |req| async move {
+                assert_eq!(req.method(), reqwest::Method::GET);
+                assert_eq!(req.url().path(), "/resource/UserHomefeedResource/get/");
+                let data_param = req
+                    .url()
+                    .query_pairs()
+                    .find(|(k, _)| k == "data")
+                    .unwrap()
+                    .1;
+                let data_json: Value = serde_json::from_str(&data_param).unwrap();
+                assert_eq!(data_json["options"]["bookmarks"][0], "bm_1");
+                assert_eq!(data_json["options"]["page_size"], 25);
+
+                Ok((
+                    StatusCode::OK,
+                    json!({
+                        "resource_response": {
+                            "bookmark": "bm_2",
+                            "data": [
+                                pin_json("hf1", "Home Pin 1"),
+                                { "type": "story", "id": "ignored_without_images" }
+                            ]
+                        }
+                    })
+                    .to_string(),
+                ))
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(pins.len(), 1);
+        assert_eq!(pins[0].id, "hf1");
+        assert_eq!(next_bm.as_deref(), Some("bm_2"));
+    });
+
+    let parsed = parse_homefeed_response(
+        StatusCode::OK,
+        &json!({
+            "resource_response": {
+                "bookmark": "-end-",
+                "data": [pin_json("hf2", "Home Pin 2")]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(parsed.0.len(), 1);
+    assert_eq!(parsed.1, None);
 
     let _ = std::fs::remove_dir_all(root);
 }

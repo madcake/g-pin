@@ -6,8 +6,8 @@ pub mod tabs;
 use crate::api::PinterestClient;
 use crate::cache::AppCache;
 use crate::models::{
-    Board, BoardSection, BoardSelectionTarget, BoardsSidebarTab, ClosedTabEntry, FeedType,
-    FollowedUser, OpenPinTab, SavedAppState, SavedTabState,
+    AppThemePreference, Board, BoardSection, BoardSelectionTarget, BoardsSidebarTab, ClosedTabEntry,
+    FeedType, FollowedUser, OpenPinTab, SavedAppState, SavedTabState,
 };
 use crate::ui::add_pin_modal::AddPinForm;
 use crate::ui::boards_list::BoardsListDelegate;
@@ -16,14 +16,17 @@ use crate::ui::dock_panels::{
     clamp_workspace_dock_state, enforce_workspace_dock_min_sizes, extract_restored_panel_widths,
     validate_workspace_dock_state,
 };
-use crate::ui::feed_delegate::FeedItemEntry;
+use crate::ui::feed_delegate::{FeedItemEntry, FeedLayoutCache};
 use gpui_kit::component::dock::{DockArea, DockEvent, DockSkin};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::list::{ListEvent, ListState};
 use gpui_kit::component::select::{SelectItem, SelectState};
 use gpui_kit::component::VirtualListScrollHandle;
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::dialog::DialogId;
+use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -51,6 +54,12 @@ actions!(
         ZoomOut,
         ZoomReset,
         ZoomActualSize,
+        SaveActivePin,
+        FocusFeedSearch,
+        FocusLocalFilter,
+        FocusBoardsSearch,
+        DeleteActivePin,
+        OpenActivePinInBrowser,
         RefreshBoard,
         EscapePressed,
         Quit
@@ -111,6 +120,19 @@ pub fn pinterest_viewer_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-0", ZoomReset, Some("PinterestViewer")),
         KeyBinding::new("cmd-alt-0", ZoomActualSize, Some("PinterestViewer")),
         KeyBinding::new("ctrl-alt-0", ZoomActualSize, Some("PinterestViewer")),
+        KeyBinding::new("cmd-s", SaveActivePin, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-s", SaveActivePin, Some("PinterestViewer")),
+        KeyBinding::new("cmd-f", FocusLocalFilter, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-f", FocusLocalFilter, Some("PinterestViewer")),
+        KeyBinding::new("cmd-k", FocusFeedSearch, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-k", FocusFeedSearch, Some("PinterestViewer")),
+        KeyBinding::new("cmd-shift-f", FocusBoardsSearch, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-shift-f", FocusBoardsSearch, Some("PinterestViewer")),
+        KeyBinding::new("cmd-backspace", DeleteActivePin, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-backspace", DeleteActivePin, Some("PinterestViewer")),
+        KeyBinding::new("delete", DeleteActivePin, Some("PinterestViewer")),
+        KeyBinding::new("cmd-l", OpenActivePinInBrowser, Some("PinterestViewer")),
+        KeyBinding::new("ctrl-l", OpenActivePinInBrowser, Some("PinterestViewer")),
         KeyBinding::new("cmd-r", RefreshBoard, Some("PinterestViewer")),
         KeyBinding::new("f5", RefreshBoard, Some("PinterestViewer")),
         KeyBinding::new("escape", EscapePressed, Some("PinterestViewer")),
@@ -160,6 +182,12 @@ pub fn is_pinterest_viewer_action(action: &dyn Action) -> bool {
         || type_id == std::any::TypeId::of::<ZoomOut>()
         || type_id == std::any::TypeId::of::<ZoomReset>()
         || type_id == std::any::TypeId::of::<ZoomActualSize>()
+        || type_id == std::any::TypeId::of::<SaveActivePin>()
+        || type_id == std::any::TypeId::of::<FocusFeedSearch>()
+        || type_id == std::any::TypeId::of::<FocusLocalFilter>()
+        || type_id == std::any::TypeId::of::<FocusBoardsSearch>()
+        || type_id == std::any::TypeId::of::<DeleteActivePin>()
+        || type_id == std::any::TypeId::of::<OpenActivePinInBrowser>()
         || type_id == std::any::TypeId::of::<RefreshBoard>()
         || type_id == std::any::TypeId::of::<EscapePressed>()
 }
@@ -203,6 +231,7 @@ pub struct PinterestApp {
     pub rt: tokio::runtime::Handle,
     pub focus_handle: FocusHandle,
     _focus_lost_subscription: Subscription,
+    _appearance_subscription: Subscription,
     _unfocused_shortcuts_subscription: Subscription,
 
     // Колонка 1: Авторизация и список досок
@@ -244,9 +273,16 @@ pub struct PinterestApp {
     pub feed_type: FeedType,
     pub board_feed_type: FeedType,
     pub search_input: Entity<InputState>,
+    pub local_filter_input: Entity<InputState>,
+    pub local_filter_query: String,
     pub active_search_query: Option<String>,
+    pub search_history: Vec<String>,
     _search_input_subscription: Subscription,
+    _local_filter_subscription: Subscription,
     pub feed_items: Vec<FeedItemEntry>,
+    pub feed_items_version: u64,
+    pub feed_error: Option<String>,
+    pub feed_layout_cache: RefCell<FeedLayoutCache>,
     pub selected_feed_idx: Option<usize>,
     pub is_loading_feed: bool,
     pub feed_generation: u64,
@@ -275,12 +311,44 @@ pub struct PinterestApp {
     pub closed_tabs: Vec<ClosedTabEntry>,
     pub tab_bar_scroll: ScrollHandle,
 
-    // Модальное окно добавления пина
-    pub show_add_modal: bool,
+    // Модальное окно добавления пина и окно настроек/кэша
+    pub add_pin_dialog_id: Option<DialogId>,
     pub add_form: AddPinForm,
+    pub settings_dialog_id: Option<DialogId>,
 
-    // Сохранённое состояние (последний каталог диалога сохранения)
+    // Сохранённые настройки и состояние
     pub last_save_dir: Option<PathBuf>,
+    pub default_save_dir: Option<PathBuf>,
+    pub theme_preference: AppThemePreference,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_saved_app_state_with_settings(
+    selected_board_id: Option<String>,
+    open_tabs: &[OpenPinTab],
+    active_tab_idx: Option<usize>,
+    last_save_dir: Option<PathBuf>,
+    default_save_dir: Option<PathBuf>,
+    search_history: Vec<String>,
+    theme_preference: AppThemePreference,
+) -> SavedAppState {
+    let mut state = build_saved_app_state(selected_board_id, open_tabs, active_tab_idx, last_save_dir);
+    state.default_save_dir = default_save_dir;
+    state.search_history = search_history;
+    state.theme_preference = theme_preference;
+    state
+}
+
+pub fn build_saved_app_state_with_history(
+    selected_board_id: Option<String>,
+    open_tabs: &[OpenPinTab],
+    active_tab_idx: Option<usize>,
+    last_save_dir: Option<PathBuf>,
+    search_history: Vec<String>,
+) -> SavedAppState {
+    let mut state = build_saved_app_state(selected_board_id, open_tabs, active_tab_idx, last_save_dir);
+    state.search_history = search_history;
+    state
 }
 
 pub fn build_saved_app_state(
@@ -312,6 +380,9 @@ pub fn build_saved_app_state(
         active_pin_id,
         active_tab_idx,
         last_save_dir,
+        default_save_dir: None,
+        search_history: Vec::new(),
+        theme_preference: AppThemePreference::System,
     }
 }
 
@@ -351,11 +422,20 @@ impl PinterestApp {
                 }
             });
         let search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Поиск пинов по ключевым словам..."));
+            cx.new(|cx| InputState::new(window, cx).placeholder("Поиск в Pinterest (⌘K)"));
         let search_input_subscription =
             cx.subscribe_in(&search_input, window, |this, _input, event, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {
                     this.submit_global_search(window, cx);
+                }
+            });
+        let local_filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Фильтр в текущей ленте (⌘F)..."));
+        let local_filter_subscription =
+            cx.subscribe_in(&local_filter_input, window, |this, input, event, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let query = input.read(cx).value().to_string();
+                    this.set_local_filter_query(query, cx);
                 }
             });
         let repin_board_select =
@@ -433,6 +513,11 @@ impl PinterestApp {
             window.focus(&target, cx);
             window.defer(cx, |window, _| window.refresh());
         });
+        let appearance_subscription = cx.observe_window_appearance(window, |this, window, cx| {
+            if this.theme_preference == AppThemePreference::System {
+                apply_theme_preference(AppThemePreference::System, window, cx);
+            }
+        });
         let weak_app_keys = cx.entity().downgrade();
         let window_handle = window.window_handle();
         let unfocused_shortcuts_subscription =
@@ -478,6 +563,7 @@ impl PinterestApp {
             rt,
             focus_handle,
             _focus_lost_subscription: focus_lost_subscription,
+            _appearance_subscription: appearance_subscription,
             _unfocused_shortcuts_subscription: unfocused_shortcuts_subscription,
             dock_area,
             _dock_skin: dock_skin,
@@ -513,9 +599,16 @@ impl PinterestApp {
             feed_type: FeedType::BoardPins,
             board_feed_type: FeedType::BoardPins,
             search_input,
+            local_filter_input,
+            local_filter_query: String::new(),
             active_search_query: None,
+            search_history: crate::state::feed::sanitize_search_history(persisted.search_history),
             _search_input_subscription: search_input_subscription,
+            _local_filter_subscription: local_filter_subscription,
             feed_items: Vec::new(),
+            feed_items_version: 0,
+            feed_error: None,
+            feed_layout_cache: RefCell::new(FeedLayoutCache::default()),
             selected_feed_idx: None,
             is_loading_feed: false,
             feed_generation: 0,
@@ -541,10 +634,17 @@ impl PinterestApp {
             active_tab_idx: None,
             closed_tabs: Vec::new(),
             tab_bar_scroll: ScrollHandle::new(),
-            show_add_modal: false,
+            add_pin_dialog_id: None,
             add_form,
+            settings_dialog_id: None,
             last_save_dir: AppCache::normalize_existing_dir(persisted.last_save_dir.as_deref()),
+            default_save_dir: AppCache::normalize_existing_dir(
+                persisted.default_save_dir.as_deref(),
+            ),
+            theme_preference: persisted.theme_preference,
         };
+
+        apply_theme_preference(app.theme_preference, window, cx);
 
         if !persisted.open_tabs.is_empty() || !persisted.open_pins.is_empty() {
             app.restore_open_tabs(
@@ -584,13 +684,102 @@ impl PinterestApp {
     }
 
     pub fn persist_state(&self) {
-        let snapshot = build_saved_app_state(
+        let snapshot = build_saved_app_state_with_settings(
             self.selected_board_id.clone(),
             &self.open_tabs,
             self.active_tab_idx,
             self.last_save_dir.clone(),
+            self.default_save_dir.clone(),
+            self.search_history.clone(),
+            self.theme_preference,
         );
         let _ = self.cache.save_app_state(&snapshot);
+    }
+
+    pub fn set_theme_preference(
+        &mut self,
+        pref: AppThemePreference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.theme_preference = pref;
+        apply_theme_preference(pref, window, cx);
+        self.persist_state();
+        cx.notify();
+    }
+
+    pub fn open_settings_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(prev_id) = self.settings_dialog_id.take() {
+            window.close_dialog_by_id(prev_id, cx);
+        }
+        let app_entity = cx.entity();
+        let dialog_id =
+            crate::ui::settings_modal::open_settings_dialog_window(&app_entity, window, cx);
+        self.settings_dialog_id = Some(dialog_id);
+        cx.notify();
+    }
+
+    pub fn close_settings_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.settings_dialog_id.take() {
+            window.close_dialog_by_id(id, cx);
+        } else {
+            window.close_dialog(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn pick_default_save_dir(&mut self, cx: &mut Context<Self>) {
+        let prompt_rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Выберите папку сохранения пинов по умолчанию".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = prompt_rx.await else {
+                return;
+            };
+            let Some(dir) = paths.into_iter().next() else {
+                return;
+            };
+            if !dir.is_dir() {
+                return;
+            }
+            let _ = this.update(cx, |state, cx| {
+                state.default_save_dir = Some(dir);
+                state.persist_state();
+                state.set_status("Папка сохранения по умолчанию обновлена");
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn clear_default_save_dir(&mut self, cx: &mut Context<Self>) {
+        self.default_save_dir = None;
+        self.persist_state();
+        self.set_status("Используется папка последнего сохранения / Downloads");
+        cx.notify();
+    }
+
+    pub fn clear_general_cache_action(&mut self, cx: &mut Context<Self>) {
+        let report = self.cache.clear_general_cache();
+        self.set_status(format!(
+            "Временный кэш очищен: удалено {} файлов ({})",
+            report.evicted_files,
+            crate::cache::format_bytes_human(report.evicted_bytes)
+        ));
+        cx.notify();
+    }
+
+    pub fn clear_all_caches_action(&mut self, cx: &mut Context<Self>) {
+        let report = self.cache.clear_all_caches();
+        self.set_status(format!(
+            "Весь кэш очищен: удалено {} файлов ({})",
+            report.evicted_files,
+            crate::cache::format_bytes_human(report.evicted_bytes)
+        ));
+        cx.notify();
     }
 
     pub fn notify_editor_zoom_only(&mut self, cx: &mut Context<Self>) {
@@ -666,5 +855,13 @@ impl PinterestApp {
     pub fn selected_repin_board(&self, cx: &App) -> Option<Board> {
         let selected_id = self.repin_board_select.read(cx).selected_value()?;
         self.boards.iter().find(|b| &b.id == selected_id).cloned()
+    }
+}
+
+pub fn apply_theme_preference(pref: AppThemePreference, window: &mut Window, cx: &mut App) {
+    match pref {
+        AppThemePreference::System => Theme::sync_system_appearance(Some(window), cx),
+        AppThemePreference::Light => Theme::change(ThemeMode::Light, Some(window), cx),
+        AppThemePreference::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
     }
 }

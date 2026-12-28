@@ -1,21 +1,26 @@
 use gpui_kit::component::select::SelectItem;
 use gpui_kit::component::IndexPath;
+use gpui_kit::ImageFormat;
 use gpin::cache::AppCache;
 use gpin::models::{
-    Board, BoardSection, BoardSelectionTarget, FeedType, PinData, PinRecsSource,
+    AppThemePreference, Board, BoardSection, BoardSelectionTarget, FeedType, PinData,
+    PinRecsSource,
 };
 use gpin::state::auth::{
     build_board_select_items, normalize_username_input, parse_and_normalize_cookie,
     validate_login_credentials,
 };
 use gpin::state::feed::{
-    append_unique_feed_items, filter_unseen_pins, next_feed_index, normalize_search_query,
-    remove_pin_from_feed_items, resolve_next_feed_pins, search_cache_board_key, FeedBatchCursor,
+    FeedExportFormat, MAX_SEARCH_HISTORY, append_unique_feed_items, build_board_export_json,
+    build_board_export_urls, filter_unseen_pins, filtered_feed_indices, next_feed_index,
+    normalize_search_query, pin_matches_local_filter, record_search_history,
+    remove_pin_from_feed_items, remove_search_history_item, resolve_next_feed_pins,
+    sanitize_search_history, search_cache_board_key, suggested_export_filename, FeedBatchCursor,
 };
 use gpin::state::mutations::{
     format_delete_pin_dialog_copy, format_delete_pin_result, format_repin_result,
     should_refresh_feed_after_repin, validate_delete_pin_target, validate_new_pin_image_url,
-    validate_repin_target,
+    validate_new_pin_source, validate_repin_target, NewPinImageSource,
 };
 use gpin::state::tabs::{
     append_unique_recommendations, can_pan_image_in_viewport, compute_clamped_pan,
@@ -27,8 +32,14 @@ use gpin::state::BoardSelectItem;
 use gpin::ui::boards_list::BoardsListDelegate;
 use gpin::ui::feed::{feed_header_title, feed_mode_label, toggle_feed_type};
 use gpin::ui::feed_delegate::FeedItemEntry;
+use gpin::ui::pin_actions::{
+    format_source_domain, image_format_from_bytes_and_path, sanitize_external_http_url,
+};
 use gpin::ui::recs_grid::recs_source_label;
-use gpin::ui::status_bar::format_status_bar_shown_label;
+use gpin::ui::settings_modal::theme_preference_label;
+use gpin::ui::status_bar::{
+    format_status_bar_shown_label, format_status_bar_shown_label_with_filter,
+};
 use gpin::ui::zoom_viewer::{
     compute_zoom_minimap_geometry, detail_image_status_label, detail_image_status_with_resolution,
     format_original_resolution_label, minimap_fraction_from_window_pos, resolve_detail_image,
@@ -377,6 +388,19 @@ fn auth_and_new_pin_validation_and_ui_labels_work() {
         validate_new_pin_image_url("  https://example.com/a.jpg  "),
         Ok("https://example.com/a.jpg".to_string())
     );
+    assert!(validate_new_pin_source("   ", None).is_err());
+    assert_eq!(
+        validate_new_pin_source("  https://example.com/a.jpg  ", None),
+        Ok(NewPinImageSource::Url("https://example.com/a.jpg".to_string()))
+    );
+    let tmp_img = std::env::temp_dir().join(format!("gpin_new_pin_src_{}.png", std::process::id()));
+    std::fs::write(&tmp_img, b"fake_png").unwrap();
+    assert_eq!(
+        validate_new_pin_source("", Some(&tmp_img)),
+        Ok(NewPinImageSource::LocalFile(tmp_img.clone()))
+    );
+    let _ = std::fs::remove_file(&tmp_img);
+    assert!(validate_new_pin_source("", Some(&tmp_img)).is_err());
 
     assert_eq!(feed_mode_label(FeedType::BoardPins), "Пины доски");
     assert_eq!(feed_mode_label(FeedType::SectionPins), "Поддоска");
@@ -932,4 +956,147 @@ fn feed_resolution_skips_cached_overlap_across_multiple_network_pages() {
     });
 
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn local_feed_filter_and_search_history_work_as_expected() {
+    let mut pin1 = sample_pin("p101");
+    pin1.title = "Minimalist Poster".into();
+    pin1.description = "Swiss typography grid".into();
+    pin1.author = "Elena".into();
+    pin1.board = "Print Design".into();
+
+    let mut pin2 = sample_pin("p202");
+    pin2.title = "Nordic Chair".into();
+    pin2.description = "Oak lounge chair".into();
+    pin2.author = "Marcus".into();
+    pin2.board = "Interiors".into();
+
+    let entries = vec![
+        FeedItemEntry::from_pin(pin1.clone(), None),
+        FeedItemEntry::from_pin(pin2.clone(), None),
+    ];
+
+    assert_eq!(filtered_feed_indices(&entries, ""), vec![0, 1]);
+    assert_eq!(filtered_feed_indices(&entries, "   "), vec![0, 1]);
+    assert_eq!(filtered_feed_indices(&entries, "swiss"), vec![0]);
+    assert_eq!(filtered_feed_indices(&entries, "MARCUS"), vec![1]);
+    assert_eq!(filtered_feed_indices(&entries, "interiors"), vec![1]);
+    assert_eq!(filtered_feed_indices(&entries, "p101"), vec![0]);
+    assert!(filtered_feed_indices(&entries, "missing").is_empty());
+    assert!(pin_matches_local_filter(&pin1, "elena"));
+
+    assert_eq!(
+        format_status_bar_shown_label_with_filter(1, 20, true, true, false),
+        "Фильтр: 1 из 20"
+    );
+    assert_eq!(
+        format_status_bar_shown_label_with_filter(20, 20, false, true, false),
+        "Показано: 20"
+    );
+
+    // История поиска: MRU-порядок, дедупликация без учёта регистра и лимит MAX_SEARCH_HISTORY
+    let mut history = sanitize_search_history(vec![
+        "  ".into(),
+        "Nordic Art".into(),
+        "nordic art".into(),
+        "Typo".into(),
+    ]);
+    assert_eq!(history, vec!["Nordic Art", "Typo"]);
+
+    record_search_history(&mut history, "  typo  ");
+    assert_eq!(history, vec!["typo", "Nordic Art"]);
+    record_search_history(&mut history, "   ");
+    assert_eq!(history, vec!["typo", "Nordic Art"]);
+
+    for i in 0..(MAX_SEARCH_HISTORY + 5) {
+        record_search_history(&mut history, &format!("query_{i}"));
+    }
+    assert_eq!(history.len(), MAX_SEARCH_HISTORY);
+    assert_eq!(history[0], format!("query_{}", MAX_SEARCH_HISTORY + 4));
+
+    assert!(remove_search_history_item(
+        &mut history,
+        &format!("QUERY_{}", MAX_SEARCH_HISTORY + 4)
+    ));
+    assert!(!remove_search_history_item(&mut history, "nonexistent"));
+}
+
+#[test]
+fn export_pin_actions_homefeed_labels_and_theme_helpers_work() {
+    // Homefeed и заголовки
+    assert_eq!(feed_mode_label(FeedType::Homefeed), "Главная");
+    assert_eq!(toggle_feed_type(FeedType::Homefeed), FeedType::BoardPins);
+    assert_eq!(
+        feed_header_title(FeedType::Homefeed, None, Some("Any")),
+        "Главная лента"
+    );
+
+    // Тема оформления
+    assert_eq!(theme_preference_label(AppThemePreference::System), "Система");
+    assert_eq!(theme_preference_label(AppThemePreference::Light), "Светлая");
+    assert_eq!(theme_preference_label(AppThemePreference::Dark), "Тёмная");
+
+    // Санитизация внешних ссылок и определение формата изображений
+    assert_eq!(
+        sanitize_external_http_url("  https://www.behance.net/gallery/123  ").as_deref(),
+        Some("https://www.behance.net/gallery/123")
+    );
+    assert_eq!(sanitize_external_http_url("javascript:alert(1)"), None);
+    assert_eq!(sanitize_external_http_url(""), None);
+    assert_eq!(
+        format_source_domain("https://www.archdaily.com/projects/1"),
+        Some((
+            "https://www.archdaily.com/projects/1".to_string(),
+            "archdaily.com".to_string()
+        ))
+    );
+    assert_eq!(
+        image_format_from_bytes_and_path(b"\x89PNG\r\n\x1a\n123", std::path::Path::new("x.bin")),
+        ImageFormat::Png
+    );
+    assert_eq!(
+        image_format_from_bytes_and_path(b"\xFF\xD8\xFF\xE0", std::path::Path::new("x.bin")),
+        ImageFormat::Jpeg
+    );
+    assert_eq!(
+        image_format_from_bytes_and_path(b"RIFF1234WEBP", std::path::Path::new("x.bin")),
+        ImageFormat::Webp
+    );
+
+    // Экспорт ленты в JSON и .txt
+    let mut p1 = sample_pin("10");
+    p1.orig_url = "https://i.pinimg.com/originals/10.jpg".into();
+    let mut p2 = sample_pin("20");
+    p2.orig_url = "https://i.pinimg.com/originals/10.jpg".into();
+    let mut p3 = sample_pin("30");
+    p3.orig_url = "".into();
+    p3.preview_url = "https://i.pinimg.com/474x/30.jpg".into();
+
+    let json_text = build_board_export_json(
+        "Architecture / Minimal",
+        FeedType::BoardPins,
+        &[p1.clone(), p2.clone()],
+    )
+    .unwrap();
+    let json_val: serde_json::Value = serde_json::from_str(&json_text).unwrap();
+    assert_eq!(json_val["title"], "Architecture / Minimal");
+    assert_eq!(json_val["mode"], "pins");
+    assert_eq!(json_val["count"], 2);
+    assert_eq!(json_val["pins"][0]["id"], "10");
+
+    let urls_text = build_board_export_urls(&[p1, p2, p3]);
+    assert_eq!(
+        urls_text,
+        "https://i.pinimg.com/originals/10.jpg\nhttps://i.pinimg.com/originals/10.jpg\nhttps://i.pinimg.com/474x/30.jpg\n"
+    );
+
+    assert_eq!(
+        suggested_export_filename("Posters / 2026!", FeedExportFormat::Json),
+        "Posters___2026.json"
+    );
+    assert_eq!(
+        suggested_export_filename("   ", FeedExportFormat::UrlsTxt),
+        "pinterest_export.txt"
+    );
 }

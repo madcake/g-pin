@@ -3,7 +3,6 @@ use crate::state::PinterestApp;
 use crate::state::auth::{
     manual_auth_toggle_label, should_show_auth_form, webview_login_button_label,
 };
-use crate::ui::dock_panels::LEFT_DOCK_MIN_WIDTH;
 use gpui_kit::component::button::*;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::list::List;
@@ -54,13 +53,18 @@ pub fn render_sidebar(
     let weak_logout_form = app_entity.downgrade();
     let weak_tab_my = app_entity.downgrade();
     let weak_tab_following = app_entity.downgrade();
+    let weak_homefeed = app_entity.downgrade();
     let weak_refresh_following = app_entity.downgrade();
+    let weak_settings_form = app_entity.downgrade();
+    let weak_settings_header = app_entity.downgrade();
+    let is_homefeed_active = app.feed_type == crate::models::FeedType::Homefeed;
 
     div()
         .v_flex()
         .size_full()
-        .min_w(px(LEFT_DOCK_MIN_WIDTH))
+        .min_w_0()
         .min_h_0()
+        .overflow_hidden()
         .bg(cx.theme().secondary)
         // --- Блок профиля или формы входа ---
         .child(
@@ -79,28 +83,47 @@ pub fn render_sidebar(
                                 .h_flex()
                                 .items_center()
                                 .justify_between()
+                                .gap_1()
                                 .child(
                                     div()
                                         .text_xs()
                                         .font_weight(FontWeight::BOLD)
                                         .child("Авторизация Pinterest"),
                                 )
-                                .when(is_busy_auth, |row| {
-                                    row.child(
-                                        div()
-                                            .h_flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(Spinner::new().xsmall())
-                                            .child(if app.is_webview_login_open {
-                                                "Браузер..."
-                                            } else {
-                                                "Проверка API..."
-                                            }),
-                                    )
-                                }),
+                                .child(
+                                    div()
+                                        .h_flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .when(is_busy_auth, |row| {
+                                            row.child(
+                                                div()
+                                                    .h_flex()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .text_xs()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(Spinner::new().xsmall())
+                                                    .child(if app.is_webview_login_open {
+                                                        "Браузер..."
+                                                    } else {
+                                                        "Проверка API..."
+                                                    }),
+                                            )
+                                        })
+                                        .child(
+                                            Button::new("btn-sidebar-settings-form")
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(IconName::Settings)
+                                                .tooltip("Настройки и кэш")
+                                                .on_click(move |_, window, cx| {
+                                                    _ = weak_settings_form.update(cx, |this, cx| {
+                                                        this.open_settings_dialog(window, cx);
+                                                    });
+                                                }),
+                                        ),
+                                ),
                         )
                         .child(
                             Button::new("btn-webview-login")
@@ -249,6 +272,18 @@ pub fn render_sidebar(
                                                         this.logout(window, cx);
                                                     });
                                                 }),
+                                        )
+                                        .child(
+                                            Button::new("btn-sidebar-settings")
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(IconName::Settings)
+                                                .tooltip("Настройки и кэш")
+                                                .on_click(move |_, window, cx| {
+                                                    _ = weak_settings_header.update(cx, |this, cx| {
+                                                        this.open_settings_dialog(window, cx);
+                                                    });
+                                                }),
                                         ),
                                 ),
                         )
@@ -300,6 +335,26 @@ pub fn render_sidebar(
                             });
                         }),
                 )
+                .when(app.is_authenticated, |row| {
+                    row.child(
+                        Button::new("btn-sidebar-homefeed")
+                            .map(|b| {
+                                if is_homefeed_active {
+                                    b.primary()
+                                } else {
+                                    b.outline()
+                                }
+                            })
+                            .xsmall()
+                            .icon(IconName::LayoutDashboard)
+                            .tooltip("Домашняя лента Pinterest (Homefeed)")
+                            .on_click(move |_, _, cx| {
+                                _ = weak_homefeed.update(cx, |this, cx| {
+                                    this.switch_to_homefeed(cx);
+                                });
+                            }),
+                    )
+                })
                 .when(is_following_tab && app.is_authenticated, |row| {
                     row.child(div().flex_1()).child(
                         Button::new("btn-refresh-following")

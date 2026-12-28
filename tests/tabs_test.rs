@@ -3,8 +3,10 @@ use gpui_kit::component::{Selectable as _, Sizable as _, Size};
 use gpui_kit::{KeyContext, Keymap, Keystroke, Modifiers, px};
 use gpin::models::{PinData, SavedTabState};
 use gpin::state::{
-    NextTab, PrevTab, Quit, ZoomActualSize, ZoomIn, ZoomOut, ZoomReset,
-    context_stack_allows_viewer_fallback, is_pinterest_viewer_action, pinterest_viewer_keybindings,
+    DeleteActivePin, FocusBoardsSearch, FocusFeedSearch, FocusLocalFilter, NextTab,
+    OpenActivePinInBrowser, PrevTab, Quit, SaveActivePin, ZoomActualSize, ZoomIn, ZoomOut,
+    ZoomReset, context_stack_allows_viewer_fallback, is_pinterest_viewer_action,
+    pinterest_viewer_keybindings,
 };
 use gpin::state::tabs::{
     OpenTabAction, PinTabAction, TabLookupMeta, TabMetaState, TabOpenMode,
@@ -545,6 +547,12 @@ fn tab_navigation_shortcuts_match_macos_and_nested_contexts() {
     assert!(is_pinterest_viewer_action(&ZoomOut));
     assert!(is_pinterest_viewer_action(&ZoomReset));
     assert!(is_pinterest_viewer_action(&ZoomActualSize));
+    assert!(is_pinterest_viewer_action(&SaveActivePin));
+    assert!(is_pinterest_viewer_action(&FocusFeedSearch));
+    assert!(is_pinterest_viewer_action(&FocusLocalFilter));
+    assert!(is_pinterest_viewer_action(&FocusBoardsSearch));
+    assert!(is_pinterest_viewer_action(&DeleteActivePin));
+    assert!(is_pinterest_viewer_action(&OpenActivePinInBrowser));
     assert!(!is_pinterest_viewer_action(&Quit));
 
     // Шорткаты масштаба (Cmd+= / Cmd+- / Cmd+0 / Cmd+Option+0) распознаются во всех контекстах.
@@ -568,4 +576,63 @@ fn tab_navigation_shortcuts_match_macos_and_nested_contexts() {
     assert!(bindings.iter().any(|b| b.action().as_any().is::<ZoomReset>()));
     let (bindings, _) = keymap.bindings_for_input(std::slice::from_ref(&zoom_native), &viewer_stack);
     assert!(bindings.iter().any(|b| b.action().as_any().is::<ZoomActualSize>()));
+
+    // Новые шорткаты: Cmd+S, Cmd+F (локальный фильтр), Cmd+K (глобальный поиск), Cmd+Shift+F, Cmd+Backspace/Delete, Cmd+L.
+    let cmd_s = Keystroke::parse("cmd-s").unwrap();
+    let cmd_f = Keystroke::parse("cmd-f").unwrap();
+    let cmd_k = Keystroke::parse("cmd-k").unwrap();
+    let cmd_shift_f = Keystroke::parse("cmd-shift-f").unwrap();
+    let cmd_backspace = Keystroke::parse("cmd-backspace").unwrap();
+    let delete_key = Keystroke::parse("delete").unwrap();
+    let cmd_l = Keystroke::parse("cmd-l").unwrap();
+
+    assert!(
+        keymap
+            .bindings_for_input(std::slice::from_ref(&cmd_s), &viewer_stack)
+            .0
+            .iter()
+            .any(|b| b.action().as_any().is::<SaveActivePin>())
+    );
+    assert!(
+        keymap
+            .bindings_for_input(std::slice::from_ref(&cmd_f), &viewer_stack)
+            .0
+            .iter()
+            .any(|b| b.action().as_any().is::<FocusLocalFilter>())
+    );
+    assert!(
+        keymap
+            .bindings_for_input(std::slice::from_ref(&cmd_k), &viewer_stack)
+            .0
+            .iter()
+            .any(|b| b.action().as_any().is::<FocusFeedSearch>())
+    );
+    assert!(
+        keymap
+            .bindings_for_input(std::slice::from_ref(&cmd_shift_f), &viewer_stack)
+            .0
+            .iter()
+            .any(|b| b.action().as_any().is::<FocusBoardsSearch>())
+    );
+    assert!(
+        keymap
+            .bindings_for_input(std::slice::from_ref(&cmd_backspace), &viewer_stack)
+            .0
+            .iter()
+            .any(|b| b.action().as_any().is::<DeleteActivePin>())
+    );
+    assert!(
+        keymap
+            .bindings_for_input(std::slice::from_ref(&delete_key), &viewer_stack)
+            .0
+            .iter()
+            .any(|b| b.action().as_any().is::<DeleteActivePin>())
+    );
+    assert!(
+        keymap
+            .bindings_for_input(std::slice::from_ref(&cmd_l), &viewer_stack)
+            .0
+            .iter()
+            .any(|b| b.action().as_any().is::<OpenActivePinInBrowser>())
+    );
 }

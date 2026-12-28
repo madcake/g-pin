@@ -1,9 +1,17 @@
 use super::{DeletePinFeedback, PinterestApp, RepinFeedback};
+use crate::api::mutations::image_mime_for_path;
 use crate::models::{Board, FeedType};
 use crate::state::feed::remove_pin_from_feed_items;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::*;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NewPinImageSource {
+    Url(String),
+    LocalFile(PathBuf),
+}
 
 pub fn format_delete_pin_dialog_copy(
     pin_title: Option<&str>,
@@ -25,6 +33,23 @@ pub fn validate_new_pin_image_url(image_url: &str) -> std::result::Result<String
         return Err("Укажите URL изображения для нового пина.");
     }
     Ok(trimmed.to_string())
+}
+
+pub fn validate_new_pin_source(
+    image_url: &str,
+    local_file: Option<&Path>,
+) -> std::result::Result<NewPinImageSource, String> {
+    if let Some(path) = local_file {
+        if !path.is_file() {
+            return Err("Выбранный файл изображения больше не существует.".to_string());
+        }
+        image_mime_for_path(path).map_err(|e| e.to_string())?;
+        return Ok(NewPinImageSource::LocalFile(path.to_path_buf()));
+    }
+    let url = validate_new_pin_image_url(image_url).map_err(|_| {
+        "Укажите URL изображения или выберите файл с диска для нового пина.".to_string()
+    })?;
+    Ok(NewPinImageSource::Url(url))
 }
 
 pub fn validate_repin_target(
@@ -354,6 +379,7 @@ impl PinterestApp {
                             &mut s.cache_offset,
                             &pin_id,
                         );
+                        s.feed_items_version = s.feed_items_version.wrapping_add(1);
                         s.selected_feed_idx = next_selected;
                         if s.feed_items.len() < 4 && s.has_more && !s.is_loading_feed {
                             s.load_next_batch(cx);
@@ -369,24 +395,95 @@ impl PinterestApp {
         .detach();
     }
 
+    pub fn pick_local_pin_image(&mut self, cx: &mut Context<Self>) {
+        if self.add_form.is_submitting {
+            return;
+        }
+        let prompt_rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Выберите изображение для пина".into()),
+        });
+
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = prompt_rx.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            if let Err(err) = image_mime_for_path(&path) {
+                let msg = err.to_string();
+                let _ = this.update(cx, |state, cx| {
+                    state.add_form.error_message = Some(msg.clone());
+                    state.set_error_status(msg);
+                    cx.notify();
+                });
+                return;
+            }
+
+            let _ = this.update(cx, |state, cx| {
+                state.add_form.local_image_path = Some(path);
+                state.add_form.error_message = None;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn clear_local_pin_image(&mut self, cx: &mut Context<Self>) {
+        self.add_form.local_image_path = None;
+        self.add_form.error_message = None;
+        cx.notify();
+    }
+
+    pub fn open_add_pin_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.client.is_none() || self.selected_own_board().is_none() {
+            self.set_error_status("Сначала войдите и выберите свою доску.");
+            cx.notify();
+            return;
+        }
+        self.add_form.error_message = None;
+        if let Some(prev_id) = self.add_pin_dialog_id.take() {
+            window.close_dialog_by_id(prev_id, cx);
+        }
+        let app_entity = cx.entity();
+        let dialog_id = crate::ui::add_pin_modal::open_add_pin_dialog_window(&app_entity, window, cx);
+        self.add_pin_dialog_id = Some(dialog_id);
+        cx.notify();
+    }
+
+    pub fn close_add_pin_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.add_pin_dialog_id.take() {
+            window.close_dialog_by_id(id, cx);
+        } else {
+            window.close_dialog(cx);
+        }
+        cx.notify();
+    }
+
     pub fn submit_new_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.add_form.is_submitting {
             return;
         }
         let (Some(client), Some(board)) = (self.client.clone(), self.selected_own_board()) else {
+            self.add_form.error_message = Some("Сначала войдите и выберите свою доску.".into());
             self.set_error_status("Сначала войдите и выберите свою доску.");
             cx.notify();
             return;
         };
 
         let raw_image_url = self.add_form.image_url.read(cx).value().to_string();
+        let local_path = self.add_form.local_image_path.clone();
         let title = self.add_form.title.read(cx).value().trim().to_string();
         let description = self.add_form.description.read(cx).value().trim().to_string();
         let link = self.add_form.link.read(cx).value().trim().to_string();
 
-        let image_url = match validate_new_pin_image_url(&raw_image_url) {
-            Ok(url) => url,
+        let source = match validate_new_pin_source(&raw_image_url, local_path.as_deref()) {
+            Ok(source) => source,
             Err(msg) => {
+                self.add_form.error_message = Some(msg.clone());
                 self.set_error_status(msg);
                 cx.notify();
                 return;
@@ -394,7 +491,13 @@ impl PinterestApp {
         };
 
         self.add_form.is_submitting = true;
-        self.set_status(format!("Публикация пина в «{}»...", board.name));
+        self.add_form.error_message = None;
+        self.set_status(match &source {
+            NewPinImageSource::LocalFile(_) => {
+                format!("Загрузка изображения и публикация в «{}»...", board.name)
+            }
+            NewPinImageSource::Url(_) => format!("Публикация пина в «{}»...", board.name),
+        });
         cx.notify();
 
         let rt = self.rt.clone();
@@ -406,9 +509,30 @@ impl PinterestApp {
             let board_id_req = board_id.clone();
             let res = rt
                 .spawn(async move {
-                    client
-                        .create_pin_from_url(&board_id_req, &image_url, &title, &description, &link)
-                        .await
+                    match source {
+                        NewPinImageSource::LocalFile(path) => {
+                            client
+                                .create_pin_from_local_file(
+                                    &board_id_req,
+                                    &path,
+                                    &title,
+                                    &description,
+                                    &link,
+                                )
+                                .await
+                        }
+                        NewPinImageSource::Url(image_url) => {
+                            client
+                                .create_pin_from_url(
+                                    &board_id_req,
+                                    &image_url,
+                                    &title,
+                                    &description,
+                                    &link,
+                                )
+                                .await
+                        }
+                    }
                 })
                 .await;
 
@@ -416,21 +540,35 @@ impl PinterestApp {
                 state.add_form.is_submitting = false;
                 match res {
                     Ok(Ok(())) => {
-                        state.show_add_modal = false;
+                        state.add_form.error_message = None;
+                        state.add_form.local_image_path = None;
                         state.add_form.image_url.update(cx, |f, cx| f.set_value("", window, cx));
                         state.add_form.title.update(cx, |f, cx| f.set_value("", window, cx));
                         state.add_form.description.update(cx, |f, cx| f.set_value("", window, cx));
                         state.add_form.link.update(cx, |f, cx| f.set_value("", window, cx));
+                        if let Some(dialog_id) = state.add_pin_dialog_id.take() {
+                            window.close_dialog_by_id(dialog_id, cx);
+                        } else {
+                            window.close_dialog(cx);
+                        }
                         cache.clear_feed(&board_id, "pins");
                         state.set_sticky_status(format!("Пин добавлен в «{}»!", board_name));
                         state.start_new_feed_preserving_status(true, cx);
                     }
-                    Ok(Err(e)) => state.set_error_status(format!("Ошибка публикации: {}", e)),
-                    Err(e) => state.set_error_status(format!("Сбой задачи: {}", e)),
+                    Ok(Err(e)) => {
+                        let msg = format!("Ошибка публикации: {}", e);
+                        state.add_form.error_message = Some(msg.clone());
+                        state.set_error_status(msg);
+                    }
+                    Err(e) => {
+                        let msg = format!("Сбой задачи: {}", e);
+                        state.add_form.error_message = Some(msg.clone());
+                        state.set_error_status(msg);
+                    }
                 }
                 cx.notify();
             });
         })
-            .detach();
+        .detach();
     }
 }

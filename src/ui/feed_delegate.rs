@@ -1,6 +1,8 @@
 use crate::models::{FeedType, PinData};
 use crate::state::PinterestApp;
+use crate::state::feed::filtered_feed_indices;
 use crate::state::tabs::tab_open_mode_for_mouse_down;
+use gpui_kit::component::button::*;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
@@ -72,16 +74,150 @@ pub fn compute_feed_item_sizes(
     Rc::new(sizes)
 }
 
+#[derive(Clone, Default)]
+pub struct FeedLayoutCache {
+    items_version: u64,
+    query: String,
+    card_width_bits: u32,
+    is_loading: bool,
+    has_retry_card: bool,
+    visible_indices: Rc<Vec<usize>>,
+    item_sizes: Rc<Vec<gpui_kit::Size<Pixels>>>,
+}
+
+impl FeedLayoutCache {
+    pub fn get_or_compute(
+        &mut self,
+        items: &[FeedItemEntry],
+        items_version: u64,
+        query: &str,
+        card_width: f32,
+        is_loading: bool,
+        has_retry_card: bool,
+    ) -> (Rc<Vec<usize>>, Rc<Vec<gpui_kit::Size<Pixels>>>) {
+        let width_bits = card_width.to_bits();
+        let footer = is_loading || has_retry_card;
+        let cached_footer = self.is_loading || self.has_retry_card;
+        if self.items_version == items_version
+            && self.query == query
+            && self.card_width_bits == width_bits
+            && cached_footer == footer
+            && (!items.is_empty() || self.visible_indices.is_empty())
+        {
+            return (
+                Rc::clone(&self.visible_indices),
+                Rc::clone(&self.item_sizes),
+            );
+        }
+
+        let visible_indices = filtered_feed_indices(items, query);
+        let mut sizes = Vec::with_capacity(visible_indices.len() + usize::from(footer));
+        for &idx in &visible_indices {
+            if let Some(item) = items.get(idx) {
+                sizes.push(size(
+                    px(card_width),
+                    px(item.card_height_for_width(card_width)),
+                ));
+            }
+        }
+        if footer {
+            sizes.push(size(px(card_width), px(LOADING_CARD_HEIGHT)));
+        }
+
+        self.items_version = items_version;
+        self.query = query.to_string();
+        self.card_width_bits = width_bits;
+        self.is_loading = is_loading;
+        self.has_retry_card = has_retry_card;
+        self.visible_indices = Rc::new(visible_indices);
+        self.item_sizes = Rc::new(sizes);
+
+        (
+            Rc::clone(&self.visible_indices),
+            Rc::clone(&self.item_sizes),
+        )
+    }
+}
+
+pub fn feed_card_width(panel_width: f32) -> f32 {
+    (panel_width - 32.0).max(88.0)
+}
+
 pub fn render_feed_virtual_list(
     app: &PinterestApp,
     app_entity: &Entity<PinterestApp>,
     cx: &App,
 ) -> impl IntoElement {
-    let card_width = (app.col2_width - 32.0).max(220.0);
-    let item_sizes = compute_feed_item_sizes(&app.feed_items, card_width, app.is_loading_feed);
+    let card_width = feed_card_width(app.col2_width);
+    let filter_active = !app.local_filter_query.trim().is_empty();
+    let has_retry_card = !app.is_loading_feed && app.feed_error.is_some();
+    let (visible_indices_for_list, item_sizes) = app.feed_layout_cache.borrow_mut().get_or_compute(
+        &app.feed_items,
+        app.feed_items_version,
+        &app.local_filter_query,
+        card_width,
+        app.is_loading_feed,
+        has_retry_card,
+    );
     let selected_idx = app.selected_feed_idx;
 
-    if app.feed_items.is_empty() && !app.is_loading_feed {
+    if visible_indices_for_list.is_empty() && !app.is_loading_feed {
+        if let Some(err) = app.feed_error.clone() {
+            let weak_retry = app_entity.downgrade();
+            return div()
+                .flex_1()
+                .w_full()
+                .min_h_0()
+                .v_flex()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .p_4()
+                .child(
+                    div()
+                        .v_flex()
+                        .items_center()
+                        .gap_1()
+                        .max_w(px(280.0))
+                        .p_3()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(cx.theme().danger.opacity(0.45))
+                        .bg(cx.theme().secondary)
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_1()
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(cx.theme().danger)
+                                .child(Icon::new(IconName::TriangleAlert).xsmall())
+                                .child("Не удалось загрузить ленту"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_center()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(err),
+                        ),
+                )
+                .child(
+                    gpui_kit::component::button::Button::new("btn-feed-retry-empty")
+                        .primary()
+                        .small()
+                        .icon(IconName::RefreshCw)
+                        .label("Повторить")
+                        .on_click(move |_, _, cx| {
+                            _ = weak_retry.update(cx, |state, cx| {
+                                state.retry_feed_load(cx);
+                            });
+                        }),
+                )
+                .into_any_element();
+        }
+
         return div()
             .flex_1()
             .w_full()
@@ -89,11 +225,19 @@ pub fn render_feed_virtual_list(
             .v_flex()
             .items_center()
             .justify_center()
+            .px_3()
             .text_xs()
             .text_color(cx.theme().muted_foreground)
-            .child("Нет пинов")
+            .child(if filter_active && !app.feed_items.is_empty() {
+                "По локальному фильтру ничего не найдено"
+            } else {
+                "Нет пинов"
+            })
             .into_any_element();
     }
+
+    let visible_count = visible_indices_for_list.len();
+    let weak_retry_footer = app_entity.downgrade();
 
     div()
         .relative()
@@ -108,7 +252,9 @@ pub fn render_feed_virtual_list(
                 move |this, range: std::ops::Range<usize>, _window, cx| {
                     if !this.is_loading_feed
                         && this.has_more
-                        && range.end + 4 >= this.feed_items.len()
+                        && this.feed_error.is_none()
+                        && !filter_active
+                        && range.end + 4 >= visible_count
                     {
                         cx.spawn(async move |this, cx| {
                             let _ = this.update(cx, |app, cx| {
@@ -119,8 +265,54 @@ pub fn render_feed_virtual_list(
                     }
 
                     range
-                        .map(|idx| {
-                            if idx >= this.feed_items.len() {
+                        .map(|vis_idx| {
+                            if vis_idx >= visible_indices_for_list.len() {
+                                if !this.is_loading_feed {
+                                    if let Some(err) = this.feed_error.as_deref() {
+                                        let weak_retry = weak_retry_footer.clone();
+                                        return div()
+                                            .w_full()
+                                            .py_1()
+                                            .child(
+                                                div()
+                                                    .w(px(card_width))
+                                                    .mx_auto()
+                                                    .p_2()
+                                                    .rounded_lg()
+                                                    .border_1()
+                                                    .border_color(cx.theme().danger.opacity(0.45))
+                                                    .bg(cx.theme().secondary)
+                                                    .h_flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_xs()
+                                                            .text_color(cx.theme().danger)
+                                                            .child(format!("Ошибка: {err}")),
+                                                    )
+                                                    .child(
+                                                        gpui_kit::component::button::Button::new(
+                                                            "btn-feed-retry-footer",
+                                                        )
+                                                        .outline()
+                                                        .xsmall()
+                                                        .icon(IconName::RefreshCw)
+                                                        .label("Повторить")
+                                                        .on_click(move |_, _, cx| {
+                                                            _ = weak_retry.update(cx, |state, cx| {
+                                                                state.retry_feed_load(cx);
+                                                            });
+                                                        }),
+                                                    ),
+                                            )
+                                            .into_any_element();
+                                    }
+                                }
                                 return div()
                                     .w_full()
                                     .py_1()
@@ -142,6 +334,7 @@ pub fn render_feed_virtual_list(
                                     .into_any_element();
                             }
 
+                            let idx = visible_indices_for_list[vis_idx];
                             let entry = &this.feed_items[idx];
                             let pin = entry.pin.clone();
                             let click_path = entry.preview_path.clone();

@@ -1,6 +1,7 @@
 use crate::state::tabs::{cycle_tab_index, select_tab_shortcut_index};
 use crate::state::*;
 use crate::ui::status_bar::render_app_status_bar;
+use gpui_kit::component::dock::DockPlacement;
 use gpui_kit::component::*;
 use gpui_kit::*;
 
@@ -94,6 +95,52 @@ impl Render for PinterestApp {
             }))
             .on_action(cx.listener(|this, _: &ZoomActualSize, _, cx| {
                 this.zoom_active_tab_to_native(cx);
+            }))
+            .on_action(cx.listener(|this, _: &SaveActivePin, _, cx| {
+                if let Some(tab) = this.active_tab_idx.and_then(|idx| this.open_tabs.get(idx)) {
+                    let pin_id = tab.pin.id.clone();
+                    let src = tab.orig_path.clone().or_else(|| tab.preview_path.clone());
+                    this.save_pin_original(pin_id, src, cx);
+                } else {
+                    this.set_error_status("Нет активного пина для сохранения.");
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FocusFeedSearch, window, cx| {
+                let search_input = this.search_input.clone();
+                search_input.update(cx, |input, cx| input.focus(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &FocusLocalFilter, window, cx| {
+                let filter_input = this.local_filter_input.clone();
+                filter_input.update(cx, |input, cx| input.focus(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &FocusBoardsSearch, window, cx| {
+                if !this.is_authenticated {
+                    return;
+                }
+                let dock_area = this.dock_area.clone();
+                let is_open = dock_area.read(cx).is_dock_open(DockPlacement::Left);
+                if !is_open {
+                    dock_area.update(cx, |area, cx| {
+                        area.toggle_dock(DockPlacement::Left, window, cx);
+                    });
+                }
+                let boards_list = this.boards_list.clone();
+                boards_list.update(cx, |list, cx| list.focus(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &DeleteActivePin, window, cx| {
+                if let Some(tab) = this.active_tab_idx.and_then(|idx| this.open_tabs.get(idx)) {
+                    let pin_id = tab.pin.id.clone();
+                    this.request_delete_pin_confirmation(pin_id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenActivePinInBrowser, _, cx| {
+                if let Some(tab) = this.active_tab_idx.and_then(|idx| this.open_tabs.get(idx)) {
+                    let url = tab.pin.pin_url.trim();
+                    if !url.is_empty() {
+                        cx.open_url(url);
+                    }
+                }
             }))
             .on_action(cx.listener(|this, _: &RefreshBoard, _, cx| this.start_new_feed(true, cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {

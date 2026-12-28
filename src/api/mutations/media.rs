@@ -1,11 +1,11 @@
-use super::{
+use crate::api::retry::{RetryConfig, execute_request_with_retry};
+use crate::api::{
     DEFAULT_MAX_CONCURRENT_IMAGES, InFlightImageKey, InFlightImageMap, InFlightImageSender,
     PinterestClient,
 };
-use crate::cache::CacheBucket;
+use crate::cache::{CacheBucket, MIN_VALID_IMAGE_BYTES};
 use crate::models::PinData;
 use anyhow::{Result, anyhow};
-use serde_json::json;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,73 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::{Mutex, Semaphore, broadcast};
 use tokio::task::JoinSet;
 
-const MIN_VALID_IMAGE_BYTES: u64 = 256;
-pub const REPIN_ENDPOINT: &str = "https://www.pinterest.com/resource/RepinResource/create/";
-pub const CREATE_PIN_ENDPOINT: &str = "https://www.pinterest.com/resource/PinResource/create/";
-pub const DELETE_PIN_ENDPOINT: &str = "https://www.pinterest.com/resource/PinResource/delete/";
 static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
-
-pub fn parse_mutation_response(
-    status: reqwest::StatusCode,
-    body: &str,
-    action_label: &str,
-) -> Result<()> {
-    let trimmed = body.trim();
-    if trimmed.is_empty() {
-        return Err(anyhow!(
-            "Ошибка {}: пустой ответ сервера (HTTP {})",
-            action_label,
-            status
-        ));
-    }
-
-    let resp: serde_json::Value = match serde_json::from_str(trimmed) {
-        Ok(val) => val,
-        Err(_) => {
-            return Err(anyhow!(
-                "Ошибка {}: HTTP {}, неожиданный не-JSON ответ ({})",
-                action_label,
-                status,
-                &trimmed[..trimmed.len().min(120)]
-            ));
-        }
-    };
-
-    let err = &resp["resource_response"]["error"];
-    if !err.is_null() {
-        let err_msg = err["message"]
-            .as_str()
-            .or_else(|| err["message_detail"].as_str())
-            .or_else(|| err.as_str())
-            .unwrap_or("отклонено сервером Pinterest");
-        return Err(anyhow!(
-            "Ошибка {} (HTTP {}): {}",
-            action_label,
-            status,
-            err_msg
-        ));
-    }
-
-    if !status.is_success() {
-        return Err(anyhow!("Ошибка {}: HTTP {}", action_label, status));
-    }
-
-    if resp["resource_response"]["status"].as_str() == Some("failure") {
-        return Err(anyhow!(
-            "Ошибка {}: сервер вернул статус failure",
-            action_label
-        ));
-    }
-
-    if resp.get("resource_response").is_none() {
-        return Err(anyhow!(
-            "Ошибка {}: некорректная структура ответа сервера",
-            action_label
-        ));
-    }
-
-    Ok(())
-}
 
 async fn is_valid_cached_file(path: &Path) -> bool {
     tokio::fs::metadata(path)
@@ -141,219 +75,10 @@ impl Drop for InFlightGuard {
 }
 
 impl PinterestClient {
-    pub fn build_repin_request(
-        &self,
-        post_url: &str,
-        board_id: &str,
-        pin_id: &str,
-    ) -> Result<reqwest::Request> {
-        let board_id = board_id.trim();
-        let pin_id = pin_id.trim();
-        if board_id.is_empty() {
-            return Err(anyhow!("Не указан ID доски для репина"));
-        }
-        if pin_id.is_empty() {
-            return Err(anyhow!("Не указан ID пина для репина"));
-        }
-
-        let data_param = json!({
-            "options": {
-                "board_id": board_id,
-                "pin_id": pin_id,
-            },
-            "context": {}
-        });
-
-        Ok(self
-            .http
-            .post(post_url)
-            .form(&[
-                ("source_url", format!("/pin/{}/", pin_id)),
-                ("data", data_param.to_string()),
-            ])
-            .build()?)
-    }
-
-    pub async fn repin(&self, board_id: &str, pin_id: &str) -> Result<()> {
-        self.repin_with(REPIN_ENDPOINT, board_id, pin_id, |req| {
-            let client = self.clone();
-            async move {
-                let res = client.http.execute(req).await?;
-                let status = res.status();
-                let body = res.text().await?;
-                Ok((status, body))
-            }
-        })
-        .await
-    }
-
-    pub async fn repin_with<F, Fut>(
-        &self,
-        post_url: &str,
-        board_id: &str,
-        pin_id: &str,
-        executor: F,
-    ) -> Result<()>
-    where
-        F: FnOnce(reqwest::Request) -> Fut,
-        Fut: Future<Output = Result<(reqwest::StatusCode, String)>>,
-    {
-        let req = self.build_repin_request(post_url, board_id, pin_id)?;
-        let (status, body) = executor(req).await?;
-        parse_mutation_response(status, &body, "репина")
-    }
-
-    pub fn build_create_pin_request(
-        &self,
-        post_url: &str,
-        board_id: &str,
-        image_url: &str,
-        title: &str,
-        description: &str,
-        link: &str,
-    ) -> Result<reqwest::Request> {
-        let data_param = json!({
-            "options": {
-                "board_id": board_id,
-                "image_url": image_url,
-                "title": title,
-                "description": description,
-                "link": link,
-                "method": "scraped"
-            },
-            "context": {}
-        });
-
-        Ok(self
-            .http
-            .post(post_url)
-            .form(&[
-                ("source_url", "/".to_string()),
-                ("data", data_param.to_string()),
-            ])
-            .build()?)
-    }
-
-    pub async fn create_pin_from_url(
-        &self,
-        board_id: &str,
-        image_url: &str,
-        title: &str,
-        description: &str,
-        link: &str,
-    ) -> Result<()> {
-        self.create_pin_from_url_with(
-            CREATE_PIN_ENDPOINT,
-            board_id,
-            image_url,
-            title,
-            description,
-            link,
-            |req| {
-                let client = self.clone();
-                async move {
-                    let res = client.http.execute(req).await?;
-                    let status = res.status();
-                    let body = res.text().await?;
-                    Ok((status, body))
-                }
-            },
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn create_pin_from_url_with<F, Fut>(
-        &self,
-        post_url: &str,
-        board_id: &str,
-        image_url: &str,
-        title: &str,
-        description: &str,
-        link: &str,
-        executor: F,
-    ) -> Result<()>
-    where
-        F: FnOnce(reqwest::Request) -> Fut,
-        Fut: Future<Output = Result<(reqwest::StatusCode, String)>>,
-    {
-        let req = self.build_create_pin_request(
-            post_url,
-            board_id,
-            image_url,
-            title,
-            description,
-            link,
-        )?;
-        let (status, body) = executor(req).await?;
-        parse_mutation_response(status, &body, "создания пина")
-    }
-
-    pub fn build_delete_pin_request(
-        &self,
-        post_url: &str,
-        pin_id: &str,
-        board_id: Option<&str>,
-    ) -> Result<reqwest::Request> {
-        let pin_id = pin_id.trim();
-        if pin_id.is_empty() {
-            return Err(anyhow!("Не указан ID пина для удаления"));
-        }
-
-        let mut options = json!({
-            "id": pin_id,
-        });
-        if let Some(board_id) = board_id.map(str::trim).filter(|id| !id.is_empty()) {
-            options["board_id"] = json!(board_id);
-        }
-
-        let data_param = json!({
-            "options": options,
-            "context": {}
-        });
-
-        Ok(self
-            .http
-            .post(post_url)
-            .form(&[
-                ("source_url", format!("/pin/{}/", pin_id)),
-                ("data", data_param.to_string()),
-            ])
-            .build()?)
-    }
-
-    pub async fn delete_pin(&self, pin_id: &str, board_id: Option<&str>) -> Result<()> {
-        self.delete_pin_with(DELETE_PIN_ENDPOINT, pin_id, board_id, |req| {
-            let client = self.clone();
-            async move {
-                let res = client.http.execute(req).await?;
-                let status = res.status();
-                let body = res.text().await?;
-                Ok((status, body))
-            }
-        })
-        .await
-    }
-
-    pub async fn delete_pin_with<F, Fut>(
-        &self,
-        post_url: &str,
-        pin_id: &str,
-        board_id: Option<&str>,
-        executor: F,
-    ) -> Result<()>
-    where
-        F: FnOnce(reqwest::Request) -> Fut,
-        Fut: Future<Output = Result<(reqwest::StatusCode, String)>>,
-    {
-        let req = self.build_delete_pin_request(post_url, pin_id, board_id)?;
-        let (status, body) = executor(req).await?;
-        parse_mutation_response(status, &body, "удаления пина")
-    }
-
     async fn fetch_image_bytes(&self, url: &str) -> Result<Vec<u8>> {
         let request = self.build_media_request(url)?;
-        let res = self.media_http.execute(request).await?;
+        let res =
+            execute_request_with_retry(&self.media_http, request, &RetryConfig::default()).await?;
         if !res.status().is_success() {
             return Err(anyhow!("HTTP {} при загрузке изображения", res.status()));
         }
@@ -503,7 +228,8 @@ impl PinterestClient {
     }
 
     pub async fn download_pin_previews(&self, pins: Vec<PinData>) -> Vec<(PinData, Option<PathBuf>)> {
-        self.download_pin_previews_in(CacheBucket::General, pins).await
+        self.download_pin_previews_in(CacheBucket::General, pins)
+            .await
     }
 
     pub async fn download_board_pin_previews(
