@@ -1,0 +1,94 @@
+name: Docker CI Cache
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - Dockerfile
+      - Cargo.toml
+      - Cargo.lock
+      - .dockerignore
+      - .github/workflows/docker-cache.yml
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Docker cache stage to warm (ci or release-deps)"
+        required: false
+        default: "release-deps"
+        type: choice
+        options:
+          - ci
+          - release-deps
+
+concurrency:
+  group: docker-cache-${{ github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-ci-image:
+    name: Build & Push Pre-cached CI Image (ghcr.io)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/gpin-ci
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,prefix=sha-
+
+      - name: Normalize GHCR owner to lowercase
+        id: repo
+        run: echo "owner=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push pre-cached ci stage
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          target: ci
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: |
+            type=registry,ref=ghcr.io/${{ steps.repo.outputs.owner }}/gpin-ci:cache
+            type=gha
+          cache-to: |
+            type=registry,ref=ghcr.io/${{ steps.repo.outputs.owner }}/gpin-ci:cache,mode=max
+            type=gha,mode=max
+
+      - name: Warm release-deps cache layer
+        if: github.event_name != 'workflow_dispatch' || inputs.target == 'release-deps'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          target: release-deps
+          platforms: linux/amd64
+          push: false
+          cache-from: |
+            type=registry,ref=ghcr.io/${{ steps.repo.outputs.owner }}/gpin-ci:cache
+            type=gha
+          cache-to: |
+            type=registry,ref=ghcr.io/${{ steps.repo.outputs.owner }}/gpin-ci:cache,mode=max
+            type=gha,mode=max

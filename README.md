@@ -60,15 +60,21 @@ cargo build --release
 cargo check --all-targets
 cargo clippy --all-targets -- -D warnings
 cargo test
+
+# Or run Linux check + clippy + tests in the pre-cached Docker container
+docker compose run --rm ci
 ```
 
 ## Project Structure
 
 ```text
 ├── .github/workflows/
-│   ├── ci.yml                 # PR & commit CI (check, clippy, test on macOS & Windows)
-│   ├── pr-merge.yml           # Post-merge PR verification (check, clippy, test only)
-│   └── release.yml            # Release builds + SHA256SUMS + GitHub Release (tags, PR merge, manual)
+│   ├── ci.yml                 # PR & commit CI in pre-cached Docker container
+│   ├── docker-cache.yml       # Pre-builds & pushes ghcr.io/<owner>/gpin-ci cache image
+│   ├── pr-merge.yml           # Post-merge PR verification in Docker container
+│   └── release.yml            # Release builds (Docker Linux, macOS, Windows) + GitHub Release
+├── Dockerfile                 # Multi-stage cargo-chef cached Rust + Linux deps image
+├── docker-compose.yml         # Local containerized check / clippy / test runners
 ├── assets/                    # App icons (.png, .icns, .ico), Info.plist, Windows .rc
 ├── build.rs                   # Embeds Windows application icon resource
 ├── src/
@@ -84,11 +90,11 @@ cargo test
 
 ## CI / Releases
 
-Every push and pull request runs `cargo check`, `cargo clippy -- -D warnings`, and `cargo test` on `macos-15` and `windows-latest`.
+Every push and pull request runs `cargo check`, `cargo clippy -- -D warnings`, and `cargo test` inside a pre-cached Linux Docker container (`Dockerfile` + `cargo-chef`) backed by GitHub Actions cache and `ghcr.io/<owner>/gpin-ci`.
 
-Release installers and archives (`gpin-macos-arm64.dmg`, `gpin-macos-arm64.zip`, `gpin-linux-x86_64.deb`, `gpin-linux-x86_64.tar.gz`, `gpin-windows-x86_64-setup.exe`, `gpin-windows-x86_64.zip`, plus `SHA256SUMS.txt`) are built and published in **Release (`release.yml`)**:
-- **PR Merge (`pr-merge.yml`)**: Merging a pull request into `main`/`master` runs only tests and lint checks (`cargo check`, `cargo clippy`, `cargo test`), without building release binaries.
-- **Release (`release.yml`)**: Triggered when a GitHub Release is published (`release: types: [published]`), by merging a pull request into `main`/`master` (publishes prerelease `pr-<number>` with checksums and posts the release link to the PR), pushing a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`), or running the **Release** workflow manually.
+- **Docker CI Cache (`docker-cache.yml`)**: Automatically pre-builds and pushes `ghcr.io/<owner>/gpin-ci:latest` and the `cache` buildx layers whenever `Dockerfile`, `Cargo.toml`, `Cargo.lock`, or `.dockerignore` change on `main`/`master` (or manually via `workflow_dispatch`).
+- **CI (`ci.yml`) & PR Merge (`pr-merge.yml`)**: Reuse the pre-compiled dependency layers from `ghcr.io` / GitHub Actions cache, so changes in `src/` and `tests/` only recompile `gpin` itself offline (`--offline --locked`).
+- **Release (`release.yml`)**: Runs Dockerized `test` (`check`/`clippy`/`test`) and `build-linux` (`release-builder` stage + `.deb`/`.tar.gz`), alongside native `macos-15` and `windows-latest` builds, and publishes artifacts + `SHA256SUMS.txt` when a GitHub Release is published (`release: types: [published]`).
 
 ### macOS First Launch Note
 
