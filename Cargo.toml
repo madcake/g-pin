@@ -1,6 +1,6 @@
 [package]
 name = "gpin"
-version = "0.1.0"
+version = "0.0.9"
 edition = "2021"
 description = "gPin — fast desktop Pinterest browser, board/recommendation viewer, and downloader built with Rust and GPUI."
 readme = "README.md"
