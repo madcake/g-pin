@@ -68,6 +68,21 @@ impl BoardsListDelegate {
         self.rebuild_entries(query);
     }
 
+    pub fn ensure_followed_user(&mut self, user: FollowedUser, query: &str) {
+        if let Some(existing) = self
+            .followed_users
+            .iter_mut()
+            .find(|u| u.username.eq_ignore_ascii_case(&user.username))
+        {
+            if existing.full_name.is_empty() && !user.full_name.is_empty() {
+                existing.full_name = user.full_name;
+            }
+        } else {
+            self.followed_users.push(user);
+        }
+        self.rebuild_entries(query);
+    }
+
     pub fn set_user_boards(&mut self, username: &str, boards: Vec<Board>, query: &str) {
         self.loading_users.remove(username);
         self.user_boards.insert(username.to_string(), boards);
@@ -191,6 +206,18 @@ impl BoardsListDelegate {
         self.visible_entries
             .iter()
             .position(|entry| entry.selection_key() == key)
+            .map(|row| IndexPath::default().row(row))
+    }
+
+    pub fn index_of_user(&self, username: &str) -> Option<IndexPath> {
+        let needle = username.trim().trim_start_matches('@');
+        self.visible_entries
+            .iter()
+            .position(|entry| matches!(
+                entry,
+                BoardsListEntry::FollowedUser { user, .. }
+                    if user.username.eq_ignore_ascii_case(needle)
+            ))
             .map(|row| IndexPath::default().row(row))
     }
 

@@ -2,8 +2,10 @@ use crate::models::{FeedType, PinData};
 use crate::state::PinterestApp;
 use crate::state::feed::filtered_feed_indices;
 use crate::state::tabs::tab_open_mode_for_mouse_down;
+use crate::ui::scroll_indicator::{
+    ScrollMetrics, compute_scroll_metrics, render_scroll_overlay, scroll_offsets_from_handle,
+};
 use gpui_kit::component::button::*;
-use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -20,6 +22,17 @@ pub const TITLE_HEIGHT: f32 = TITLE_LINE_HEIGHT_PX * TITLE_MAX_LINES as f32;
 pub const CARD_MARGIN_V: f32 = 8.0;
 pub const DEFAULT_IMAGE_HEIGHT: f32 = 220.0;
 pub const LOADING_CARD_HEIGHT: f32 = 64.0;
+pub use crate::ui::scroll_indicator::BACK_TO_TOP_SCROLL_THRESHOLD;
+
+pub type FeedScrollMetrics = ScrollMetrics;
+
+pub fn compute_feed_scroll_metrics(offset_y: f32, max_offset_y: f32) -> FeedScrollMetrics {
+    compute_scroll_metrics(offset_y, max_offset_y)
+}
+
+pub fn feed_scroll_offsets_from_handle(handle: &VirtualListScrollHandle) -> (f32, f32) {
+    scroll_offsets_from_handle(handle)
+}
 
 #[derive(Clone)]
 pub struct FeedItemEntry {
@@ -238,12 +251,22 @@ pub fn render_feed_virtual_list(
 
     let visible_count = visible_indices_for_list.len();
     let weak_retry_footer = app_entity.downgrade();
+    let weak_wheel = app_entity.downgrade();
+    let weak_obs = app_entity.downgrade();
+    let weak_top = app_entity.downgrade();
+    let last_observed_cell = Rc::clone(&app.feed_last_observed_scroll);
 
     div()
+        .id("pins-feed-viewport")
         .relative()
         .flex_1()
         .w_full()
         .min_h_0()
+        .on_scroll(move |_, _, cx| {
+            _ = weak_wheel.update(cx, |state, _| {
+                state.cancel_pending_feed_scroll_restore();
+            });
+        })
         .child(
             gpui_kit::component::v_virtual_list(
                 app_entity.clone(),
@@ -371,6 +394,7 @@ pub fn render_feed_virtual_list(
                                                 else {
                                                     return;
                                                 };
+                                                state.cancel_pending_feed_scroll_restore();
                                                 state.selected_feed_idx = Some(idx);
                                                 let is_board_pin = state.is_selected_board_owned()
                                                     && matches!(
@@ -419,9 +443,35 @@ pub fn render_feed_virtual_list(
                 },
             )
             .track_scroll(&app.feed_scroll_handle)
-            .px_2(),
+            .pl_2()
+            .pr_4(),
         )
-        .child(Scrollbar::vertical(&app.feed_scroll_handle).viewport_from_layout())
+        .child(render_scroll_overlay(
+            "feed-scrollbar",
+            "btn-feed-scroll-top",
+            &app.feed_scroll_handle,
+            last_observed_cell,
+            "Вернуться в начало ленты",
+            move |offset_y, max_offset_y, rendered_metrics, _, window, cx| {
+                let weak_sync = weak_obs.clone();
+                window.defer(cx, move |_, cx| {
+                    _ = weak_sync.update(cx, |state, cx| {
+                        state.sync_feed_scroll_observation(
+                            offset_y,
+                            max_offset_y,
+                            rendered_metrics,
+                            cx,
+                        );
+                    });
+                });
+            },
+            move |_, cx| {
+                _ = weak_top.update(cx, |state, cx| {
+                    state.scroll_feed_to_top(cx);
+                });
+            },
+            cx,
+        ))
         .into_any_element()
 }
 

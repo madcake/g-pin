@@ -8,6 +8,7 @@ use super::{
 };
 use crate::cache::CacheBucket;
 use crate::models::{OpenPinTab, PinData, PinRecsSource, SavedTabState};
+use crate::state::tabs::recs::recs_from_pin_pairs;
 use crate::ui::recs_grid::{RECS_GRID_COLS, build_recs_grid_areas_for_panel_width};
 use gpui_kit::component::grid_layout::GridLayoutState;
 use gpui_kit::{AppContext as _, Context, ScrollHandle, ScrollStrategy};
@@ -205,7 +206,8 @@ impl PinterestApp {
                         let (pins, bm, source) = client
                             .pin_recommendations_initial(&pin_for_recs, PIN_RECS_PAGE_SIZE)
                             .await?;
-                        let items = client.download_pin_previews(pins).await;
+                        let pairs = client.download_pin_previews(pins).await;
+                        let items = recs_from_pin_pairs(pairs);
                         Ok::<_, anyhow::Error>((items, bm, source))
                     })
                     .await;
@@ -293,6 +295,7 @@ impl PinterestApp {
                 &self.local_filter_query,
             );
             if let Some(vis_pos) = visible.iter().position(|&idx_item| idx_item == feed_idx) {
+                self.pending_feed_scroll_restore = None;
                 self.selected_feed_idx = Some(feed_idx);
                 self.feed_scroll_handle
                     .scroll_to_item(vis_pos, ScrollStrategy::Center);
@@ -806,7 +809,8 @@ impl PinterestApp {
                         let (pins, bm, source) = client
                             .pin_recommendations_initial(&pin_for_recs, PIN_RECS_PAGE_SIZE)
                             .await?;
-                        let items = client.download_pin_previews(pins).await;
+                        let pairs = client.download_pin_previews(pins).await;
+                        let items = recs_from_pin_pairs(pairs);
                         Ok::<_, anyhow::Error>((items, bm, source))
                     })
                     .await;

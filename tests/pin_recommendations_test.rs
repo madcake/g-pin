@@ -14,6 +14,7 @@ fn sample_pin(id: &str, title: &str, description: &str, board: &str) -> PinData 
         title: title.into(),
         description: description.into(),
         author: "Alice".into(),
+        author_username: None,
         board: board.into(),
         link: String::new(),
         pin_url: format!("https://www.pinterest.com/pin/{id}/"),

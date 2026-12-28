@@ -1,6 +1,7 @@
-use crate::models::{Board, BoardSelectionTarget, BoardsSidebarTab, FeedType};
+use crate::models::{Board, BoardSelectionTarget, BoardsSidebarTab, FeedType, FollowedUser};
 use crate::state::PinterestApp;
 use crate::ui::boards_list::BoardsListEntry;
+use gpui_kit::component::dock::DockPlacement;
 use gpui_kit::*;
 
 impl PinterestApp {
@@ -208,6 +209,11 @@ impl PinterestApp {
                 if state.auth_generation != auth_gen {
                     return;
                 }
+                if let Ok(Ok(ref sections)) = res {
+                    state
+                        .cached_board_sections
+                        .insert(board_id.clone(), sections.clone());
+                }
                 state.boards_list.update(cx, |list, cx| {
                     let query = list.delegate().last_query().to_string();
                     match &res {
@@ -266,6 +272,8 @@ impl PinterestApp {
             return;
         }
 
+        let scroll_changed = self.capture_current_feed_scroll_position();
+
         let target_key = match &target {
             BoardSelectionTarget::Board(b) => format!("board:{}", b.id),
             BoardSelectionTarget::Section { section, .. } => format!("section:{}", section.id),
@@ -274,6 +282,7 @@ impl PinterestApp {
 
         self.selected_board_id = Some(board_id.clone());
         self.selected_target = Some(target.clone());
+        self.persisted_selected_section_id = target.section().map(|s| s.id.clone());
 
         self.boards_list.update(cx, |list, cx| {
             list.delegate_mut().set_active_target_key(Some(target_key));
@@ -298,9 +307,96 @@ impl PinterestApp {
             }
         }
 
-        if self.boards.iter().any(|b| b.id == board_id) {
+        if self.boards.iter().any(|b| b.id == board_id) || scroll_changed {
             self.persist_state();
         }
         self.start_new_feed(false, cx);
+    }
+
+    pub fn open_author_boards(
+        &mut self,
+        username: &str,
+        full_name: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.client.is_none() {
+            self.set_error_status("Сначала войдите в аккаунт Pinterest.");
+            cx.notify();
+            return;
+        }
+        let clean_user = username.trim().trim_start_matches('@').to_string();
+        if clean_user.is_empty() {
+            return;
+        }
+        let clean_name = full_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "Неизвестен")
+            .unwrap_or(&clean_user)
+            .to_string();
+
+        self.dock_area.update(cx, |area, cx| {
+            if !area.is_dock_open(DockPlacement::Left) {
+                area.toggle_dock(DockPlacement::Left, window, cx);
+            }
+        });
+
+        self.boards_sidebar_tab = BoardsSidebarTab::Following;
+        if let Some(existing) = self
+            .followed_users
+            .iter_mut()
+            .find(|u| u.username.eq_ignore_ascii_case(&clean_user))
+        {
+            if existing.full_name.is_empty() {
+                existing.full_name = clean_name.clone();
+            }
+        } else {
+            self.followed_users.push(FollowedUser {
+                id: clean_user.clone(),
+                username: clean_user.clone(),
+                full_name: clean_name.clone(),
+                pin_count: 0,
+                board_count: 0,
+            });
+        }
+
+        let (needs_load, user_ix) = self.boards_list.update(cx, |list, cx| {
+            let query = list.delegate().last_query().to_string();
+            let delegate = list.delegate_mut();
+            delegate.set_mode(BoardsSidebarTab::Following, &query);
+            delegate.ensure_followed_user(
+                FollowedUser {
+                    id: clean_user.clone(),
+                    username: clean_user.clone(),
+                    full_name: clean_name.clone(),
+                    pin_count: 0,
+                    board_count: 0,
+                },
+                &query,
+            );
+            delegate.set_user_expanded(&clean_user, true, &query);
+            let needs_load = !delegate.has_loaded_user_boards(&clean_user);
+            if needs_load {
+                delegate.set_user_boards_loading(&clean_user, true, &query);
+            }
+            let ix = delegate.index_of_user(&clean_user);
+            if ix.is_none() && !query.trim().is_empty() {
+                delegate.apply_filter("");
+            }
+            let ix = delegate.index_of_user(&clean_user);
+            if let Some(idx) = ix {
+                list.set_selected_index(Some(idx), window, cx);
+                list.scroll_to_item(idx, gpui_kit::ScrollStrategy::Top, window, cx);
+            }
+            cx.notify();
+            (needs_load, ix)
+        });
+        let _ = user_ix;
+
+        self.set_status(format!("Открыты доски автора @{}", clean_user));
+        if needs_load {
+            self.load_followed_user_boards(clean_user, cx);
+        }
+        cx.notify();
     }
 }

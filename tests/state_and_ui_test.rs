@@ -3,8 +3,8 @@ use gpui_kit::component::IndexPath;
 use gpui_kit::ImageFormat;
 use gpin::cache::AppCache;
 use gpin::models::{
-    AppThemePreference, Board, BoardSection, BoardSelectionTarget, FeedType, PinData,
-    PinRecsSource,
+    AppThemePreference, Board, BoardSection, BoardSelectionTarget, FeedType, FollowedUser, PinData,
+    PinRecsSource, RecPinEntry,
 };
 use gpin::state::auth::{
     build_board_select_items, normalize_username_input, parse_and_normalize_cookie,
@@ -54,6 +54,7 @@ fn sample_pin(id: &str) -> PinData {
         title: format!("Pin {id}"),
         description: String::new(),
         author: "Alice".into(),
+        author_username: Some("alice_dev".into()),
         board: "Board".into(),
         link: String::new(),
         pin_url: format!("https://www.pinterest.com/pin/{id}/"),
@@ -252,16 +253,19 @@ fn tab_close_index_and_recommendation_append_behave_consistently() {
     assert_eq!(next_active_tab_after_close(2, 1), Some(1));
     assert_eq!(next_active_tab_after_close(2, 2), Some(1));
 
-    let mut recs = vec![(sample_pin("10"), Some(PathBuf::from("/a/10.jpg")))];
+    let mut recs = vec![RecPinEntry::from_pin(
+        sample_pin("10"),
+        Some(PathBuf::from("/a/10.jpg")),
+    )];
     let incoming = vec![
-        (sample_pin("source"), None),
-        (sample_pin("10"), None),
-        (sample_pin("20"), Some(PathBuf::from("/a/20.jpg"))),
-        (sample_pin("30"), None),
+        RecPinEntry::from_pin(sample_pin("source"), None),
+        RecPinEntry::from_pin(sample_pin("10"), None),
+        RecPinEntry::from_pin(sample_pin("20"), Some(PathBuf::from("/a/20.jpg"))),
+        RecPinEntry::from_pin(sample_pin("30"), None),
     ];
     append_unique_recommendations(&mut recs, incoming, "source");
 
-    let ids: Vec<_> = recs.iter().map(|(p, _)| p.id.as_str()).collect();
+    let ids: Vec<_> = recs.iter().map(|entry| entry.pin.id.as_str()).collect();
     assert_eq!(ids, vec!["10", "20", "30"]);
 }
 
@@ -1099,4 +1103,136 @@ fn export_pin_actions_homefeed_labels_and_theme_helpers_work() {
         suggested_export_filename("   ", FeedExportFormat::UrlsTxt),
         "pinterest_export.txt"
     );
+}
+
+#[test]
+fn repin_and_create_requests_include_optional_section_and_author_boards_delegate_works() {
+    use gpin::api::PinterestClient;
+    use gpin::api::mutations::CreatePinMethod;
+    use gpin::models::BoardsSidebarTab;
+    use gpin::state::SectionSelectItem;
+    use std::borrow::Cow;
+
+    let cache = AppCache::with_root(std::env::temp_dir().join("gpin_sec_req_test"));
+    let client = PinterestClient::new(
+        "tester".into(),
+        "csrftoken=tok; _pinterest_sess=sess".into(),
+        cache,
+    )
+    .unwrap();
+
+    // Repin с поддоской добавляет options.section
+    let repin_req = client
+        .build_repin_request_with_section(
+            "https://www.pinterest.com/resource/RepinResource/create/",
+            "b123",
+            Some("sec456"),
+            "p789",
+        )
+        .unwrap();
+    let repin_body = repin_req
+        .body()
+        .and_then(|b| b.as_bytes())
+        .map(String::from_utf8_lossy)
+        .unwrap_or(Cow::Borrowed(""));
+    let repin_pairs: Vec<(String, String)> =
+        reqwest::Url::parse(&format!("https://x.local/?{repin_body}"))
+            .unwrap()
+            .query_pairs()
+            .into_owned()
+            .collect();
+    let repin_data_str = repin_pairs
+        .iter()
+        .find(|(k, _)| k == "data")
+        .map(|(_, v)| v.as_str())
+        .unwrap();
+    let repin_data: serde_json::Value = serde_json::from_str(repin_data_str).unwrap();
+    assert_eq!(repin_data["options"]["board_id"], "b123");
+    assert_eq!(repin_data["options"]["pin_id"], "p789");
+    assert_eq!(repin_data["options"]["section"], "sec456");
+
+    // Create pin без поддоски не добавляет section, а с поддоской — добавляет
+    let create_no_sec = client
+        .build_create_pin_request_with_section(
+            "https://www.pinterest.com/resource/PinResource/create/",
+            "b123",
+            Some("   "),
+            "https://example.com/a.jpg",
+            "Title",
+            "Desc",
+            "",
+            CreatePinMethod::Scraped,
+        )
+        .unwrap();
+    let create_body_1 = String::from_utf8_lossy(create_no_sec.body().unwrap().as_bytes().unwrap());
+    let create_pairs_1: Vec<(String, String)> =
+        reqwest::Url::parse(&format!("https://x.local/?{create_body_1}"))
+            .unwrap()
+            .query_pairs()
+            .into_owned()
+            .collect();
+    let create_json_1: serde_json::Value = serde_json::from_str(
+        &create_pairs_1
+            .iter()
+            .find(|(k, _)| k == "data")
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    assert!(create_json_1["options"].get("section").is_none());
+
+    let create_with_sec = client
+        .build_create_pin_request_with_section(
+            "https://www.pinterest.com/resource/PinResource/create/",
+            "b123",
+            Some("sec999"),
+            "https://example.com/a.jpg",
+            "Title",
+            "Desc",
+            "",
+            CreatePinMethod::Uploaded,
+        )
+        .unwrap();
+    let create_body_2 =
+        String::from_utf8_lossy(create_with_sec.body().unwrap().as_bytes().unwrap());
+    let create_pairs_2: Vec<(String, String)> =
+        reqwest::Url::parse(&format!("https://x.local/?{create_body_2}"))
+            .unwrap()
+            .query_pairs()
+            .into_owned()
+            .collect();
+    let create_json_2: serde_json::Value = serde_json::from_str(
+        &create_pairs_2
+            .iter()
+            .find(|(k, _)| k == "data")
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    assert_eq!(create_json_2["options"]["section"], "sec999");
+
+    // SectionSelectItem и BoardsListDelegate::ensure_followed_user + index_of_user
+    let sec_item = SectionSelectItem::from_section(&BoardSection {
+        id: "s1".into(),
+        board_id: "b1".into(),
+        title: "Posters".into(),
+        pin_count: 14,
+    });
+    assert_eq!(sec_item.value(), "s1");
+    assert_eq!(sec_item.title().as_ref(), "↳ Posters (14)");
+    assert_eq!(SectionSelectItem::none_option().value(), "");
+
+    let mut delegate = BoardsListDelegate::new(Vec::new());
+    delegate.set_mode(BoardsSidebarTab::Following, "");
+    delegate.ensure_followed_user(
+        FollowedUser {
+            id: "u1".into(),
+            username: "artist_one".into(),
+            full_name: "Artist One".into(),
+            pin_count: 0,
+            board_count: 0,
+        },
+        "",
+    );
+    assert!(delegate.index_of_user("ARTIST_ONE").is_some());
 }

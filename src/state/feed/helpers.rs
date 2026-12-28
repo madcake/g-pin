@@ -1,12 +1,93 @@
 use crate::cache::AppCache;
 use crate::models::{FeedType, PinData};
 use crate::ui::feed_delegate::FeedItemEntry;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 
 const FEED_CACHE_PAGE_SIZE: usize = 25;
 const MAX_SKIP_DUPLICATE_NETWORK_PAGES: usize = 8;
 pub const MAX_SEARCH_HISTORY: usize = 12;
+pub const MAX_SAVED_FEED_SCROLL_POSITIONS: usize = 100;
+pub const MIN_SAVED_FEED_SCROLL_OFFSET: f32 = 1.0;
+
+pub fn feed_scroll_state_key(
+    feed_type: FeedType,
+    selected_board_id: Option<&str>,
+    selected_section_id: Option<&str>,
+    active_search_query: Option<&str>,
+) -> Option<String> {
+    match feed_type {
+        FeedType::Homefeed => Some("homefeed".to_string()),
+        FeedType::Search => active_search_query
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+            .map(|q| format!("search:{}", search_cache_board_key(q))),
+        FeedType::SectionPins => selected_section_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(|id| format!("section:{id}")),
+        FeedType::BoardPins => selected_board_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(|id| format!("pins:{id}")),
+        FeedType::Recommendations => selected_board_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(|id| format!("recs:{id}")),
+    }
+}
+
+pub fn sanitize_feed_scroll_positions(
+    positions: BTreeMap<String, f32>,
+) -> BTreeMap<String, f32> {
+    let mut out = BTreeMap::new();
+    for (raw_key, offset) in positions {
+        let key = raw_key.trim();
+        if key.is_empty() || !offset.is_finite() || offset <= MIN_SAVED_FEED_SCROLL_OFFSET {
+            continue;
+        }
+        let rounded = (offset * 10.0).round() / 10.0;
+        if rounded > MIN_SAVED_FEED_SCROLL_OFFSET {
+            out.insert(key.to_string(), rounded);
+            if out.len() >= MAX_SAVED_FEED_SCROLL_POSITIONS {
+                break;
+            }
+        }
+    }
+    out
+}
+
+pub fn record_feed_scroll_position(
+    positions: &mut BTreeMap<String, f32>,
+    key: &str,
+    offset_y: f32,
+) -> bool {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if !offset_y.is_finite() || offset_y <= MIN_SAVED_FEED_SCROLL_OFFSET {
+        return positions.remove(trimmed).is_some();
+    }
+    let rounded = (offset_y * 10.0).round() / 10.0;
+    if rounded <= MIN_SAVED_FEED_SCROLL_OFFSET {
+        return positions.remove(trimmed).is_some();
+    }
+    if positions
+        .get(trimmed)
+        .is_some_and(|&existing| (existing - rounded).abs() <= 0.1)
+    {
+        return false;
+    }
+    positions.insert(trimmed.to_string(), rounded);
+    while positions.len() > MAX_SAVED_FEED_SCROLL_POSITIONS {
+        let Some(drop_key) = positions.keys().find(|k| k.as_str() != trimmed).cloned() else {
+            break;
+        };
+        positions.remove(&drop_key);
+    }
+    true
+}
 
 pub fn sanitize_search_history(items: Vec<String>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();

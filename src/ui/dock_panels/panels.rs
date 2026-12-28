@@ -10,7 +10,10 @@ use crate::models::BoardSelectionTarget;
 use crate::state::PinterestApp;
 use crate::ui::feed::{feed_header_title, render_feed_column};
 use crate::ui::pin_actions::render_pin_actions_and_meta;
-use crate::ui::recs_grid::{recs_scroll_element_id, render_recs_section};
+use crate::ui::recs_grid::{
+    recs_scroll_element_id, render_recs_section, should_auto_load_more_recs,
+};
+use crate::ui::scroll_indicator::render_scroll_overlay;
 use crate::ui::sidebar::render_sidebar;
 use crate::ui::tab_bar::render_tab_bar;
 use crate::ui::zoom_viewer::render_zoom_viewer;
@@ -583,6 +586,7 @@ impl Render for PinDetailsPanel {
 pub struct RecommendationsPanel {
     app: Entity<PinterestApp>,
     focus_handle: FocusHandle,
+    last_observed_scroll: Rc<Cell<(f32, f32)>>,
     _app_observer: Subscription,
 }
 
@@ -592,6 +596,7 @@ impl RecommendationsPanel {
         Self {
             app,
             focus_handle: cx.focus_handle(),
+            last_observed_scroll: Rc::new(Cell::new((0.0, 0.0))),
             _app_observer,
         }
     }
@@ -649,15 +654,66 @@ impl Render for RecommendationsPanel {
         };
 
         let body = if let (Some(tab), Some(section)) = (active_tab, content) {
+            let weak_obs = app_entity.downgrade();
+            let weak_top = app_entity.downgrade();
+            let has_bookmark = tab.rec_bookmark.is_some();
+            let is_loading_recs = tab.is_loading_recs;
+            let last_observed = Rc::clone(&self.last_observed_scroll);
+
             div()
-                .id(recs_scroll_element_id(active_idx, &tab.pin.id))
-                .v_flex()
+                .relative()
                 .size_full()
-                .overflow_y_scroll()
-                .track_scroll(&tab.recs_scroll_handle)
-                .p_3()
                 .bg(cx.theme().background)
-                .child(section)
+                .child(
+                    div()
+                        .id(recs_scroll_element_id(active_idx, &tab.pin.id))
+                        .v_flex()
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&tab.recs_scroll_handle)
+                        .pt_3()
+                        .pb_3()
+                        .pl_3()
+                        .pr_4()
+                        .child(section),
+                )
+                .child(render_scroll_overlay(
+                    "recs-scrollbar",
+                    "btn-recs-scroll-top",
+                    &tab.recs_scroll_handle,
+                    last_observed,
+                    "Вернуться к началу рекомендаций",
+                    move |offset_y, max_offset_y, rendered_metrics, live_metrics, window, cx| {
+                        let needs_more = should_auto_load_more_recs(
+                            offset_y,
+                            max_offset_y,
+                            has_bookmark,
+                            is_loading_recs,
+                        );
+                        let visibility_changed = live_metrics.show_back_to_top
+                            != rendered_metrics.show_back_to_top
+                            || (live_metrics.show_back_to_top
+                                && live_metrics.percent != rendered_metrics.percent);
+                        if needs_more || visibility_changed {
+                            let weak_sync = weak_obs.clone();
+                            window.defer(cx, move |_, cx| {
+                                _ = weak_sync.update(cx, |state, cx| {
+                                    if needs_more {
+                                        state.load_more_tab_recs(cx);
+                                    } else {
+                                        cx.notify();
+                                    }
+                                });
+                            });
+                        }
+                    },
+                    move |_, cx| {
+                        _ = weak_top.update(cx, |state, cx| {
+                            state.scroll_active_tab_recs_to_top(cx);
+                        });
+                    },
+                    cx,
+                ))
                 .into_any_element()
         } else {
             div()

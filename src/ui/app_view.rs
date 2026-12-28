@@ -165,7 +165,10 @@ impl Render for PinterestApp {
                     this.close_tab(idx, cx);
                 }
             }))
-            .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
+            .on_action(cx.listener(|this, _: &Quit, _, cx| {
+                this.flush_feed_scroll_state_and_persist();
+                cx.quit();
+            }))
             .v_flex()
             .size_full()
             .bg(cx.theme().background)

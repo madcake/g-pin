@@ -1,23 +1,159 @@
 use super::helpers::{
-    append_unique_feed_items, filtered_feed_indices, next_feed_index, normalize_search_query,
-    record_search_history, remove_search_history_item, resolve_next_feed_pins,
-    search_cache_board_key, FeedBatchCursor,
+    FeedBatchCursor, MIN_SAVED_FEED_SCROLL_OFFSET, append_unique_feed_items,
+    feed_scroll_state_key, filtered_feed_indices, next_feed_index, normalize_search_query,
+    record_feed_scroll_position, record_search_history, remove_search_history_item,
+    resolve_next_feed_pins, search_cache_board_key,
 };
 use crate::cache::CacheBucket;
 use crate::models::{BoardSelectionTarget, FeedType};
-use crate::state::PinterestApp;
-use crate::ui::feed_delegate::FeedItemEntry;
+use crate::state::{PendingFeedScrollRestore, PinterestApp};
+use crate::ui::feed_delegate::{FeedItemEntry, compute_feed_scroll_metrics};
 use gpui_kit::*;
 use std::collections::HashSet;
+use std::time::Duration;
 
 impl PinterestApp {
+    pub fn current_feed_scroll_key(&self) -> Option<String> {
+        let section_id = self
+            .selected_target
+            .as_ref()
+            .and_then(|t| t.section())
+            .map(|s| s.id.as_str());
+        feed_scroll_state_key(
+            self.feed_type,
+            self.selected_board_id.as_deref(),
+            section_id,
+            self.active_search_query.as_deref(),
+        )
+    }
+
+    pub fn cancel_pending_feed_scroll_restore(&mut self) {
+        self.pending_feed_scroll_restore = None;
+    }
+
+    pub fn capture_current_feed_scroll_position(&mut self) -> bool {
+        if self.feed_items.is_empty()
+            || !self.local_filter_query.trim().is_empty()
+            || self.pending_feed_scroll_restore.is_some()
+        {
+            return false;
+        }
+        let Some(key) = self.current_feed_scroll_key() else {
+            return false;
+        };
+        let offset_y = (-f32::from(self.feed_scroll_handle.offset().y)).max(0.0);
+        record_feed_scroll_position(&mut self.feed_scroll_positions, &key, offset_y)
+    }
+
+    pub fn schedule_debounced_feed_scroll_persist(&mut self, cx: &mut Context<Self>) {
+        self.feed_scroll_persist_generation = self.feed_scroll_persist_generation.wrapping_add(1);
+        let generation = self.feed_scroll_persist_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(380))
+                .await;
+            let _ = this.update(cx, |state, _| {
+                if state.feed_scroll_persist_generation == generation {
+                    state.persist_state();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn flush_feed_scroll_state_and_persist(&mut self) {
+        self.feed_scroll_persist_generation = self.feed_scroll_persist_generation.wrapping_add(1);
+        self.capture_current_feed_scroll_position();
+        self.persist_state_sync();
+        self.flush_dock_state_sync();
+    }
+
+    pub fn sync_feed_scroll_observation(
+        &mut self,
+        offset_y: f32,
+        max_offset_y: f32,
+        rendered_metrics: crate::ui::feed_delegate::FeedScrollMetrics,
+        cx: &mut Context<Self>,
+    ) {
+        if self.feed_items.is_empty() || !self.local_filter_query.trim().is_empty() {
+            return;
+        }
+
+        if let Some(pending) = self.pending_feed_scroll_restore.clone() {
+            if pending.feed_generation == self.feed_generation
+                && pending.applied_once
+                && max_offset_y > 0.0
+            {
+                let expected_y = pending.target_offset_y.min(max_offset_y);
+                let user_moved_away = (offset_y - expected_y).abs() > 8.0;
+                let restore_reached_target = max_offset_y + 2.0 >= pending.target_offset_y
+                    || (!self.is_loading_feed && (!self.has_more || self.feed_error.is_some()));
+                if user_moved_away || restore_reached_target {
+                    self.pending_feed_scroll_restore = None;
+                    if record_feed_scroll_position(
+                        &mut self.feed_scroll_positions,
+                        &pending.feed_key,
+                        offset_y,
+                    ) {
+                        self.schedule_debounced_feed_scroll_persist(cx);
+                    }
+                } else if !self.is_loading_feed && self.has_more && self.feed_error.is_none() {
+                    self.load_next_batch(cx);
+                }
+            }
+        } else if let Some(key) = self.current_feed_scroll_key() {
+            if record_feed_scroll_position(&mut self.feed_scroll_positions, &key, offset_y) {
+                self.schedule_debounced_feed_scroll_persist(cx);
+            }
+        }
+
+        let live_metrics = compute_feed_scroll_metrics(offset_y, max_offset_y);
+        if live_metrics.show_back_to_top != rendered_metrics.show_back_to_top
+            || (live_metrics.show_back_to_top && live_metrics.percent != rendered_metrics.percent)
+        {
+            cx.notify();
+        }
+    }
+
+    pub fn scroll_feed_to_top(&mut self, cx: &mut Context<Self>) {
+        self.pending_feed_scroll_restore = None;
+        self.feed_scroll_handle.set_offset(point(px(0.0), px(0.0)));
+        let prev_max = self.feed_last_observed_scroll.get().1;
+        self.feed_last_observed_scroll.set((0.0, prev_max));
+        if self.local_filter_query.trim().is_empty() {
+            if let Some(key) = self.current_feed_scroll_key() {
+                if record_feed_scroll_position(&mut self.feed_scroll_positions, &key, 0.0) {
+                    self.persist_state();
+                }
+            }
+        }
+        cx.notify();
+    }
+
     pub fn set_local_filter_query(&mut self, query: String, cx: &mut Context<Self>) {
         if self.local_filter_query == query {
             return;
         }
+        let was_unfiltered = self.local_filter_query.trim().is_empty();
+        let will_be_unfiltered = query.trim().is_empty();
+        if was_unfiltered && !will_be_unfiltered {
+            if self.capture_current_feed_scroll_position() {
+                self.schedule_debounced_feed_scroll_persist(cx);
+            }
+            self.pending_feed_scroll_restore = None;
+        }
         self.local_filter_query = query;
-        self.feed_scroll_handle
-            .scroll_to_item(0, ScrollStrategy::Top);
+        if will_be_unfiltered {
+            let saved_y = self
+                .current_feed_scroll_key()
+                .and_then(|key| self.feed_scroll_positions.get(&key).copied())
+                .filter(|&y| y > MIN_SAVED_FEED_SCROLL_OFFSET)
+                .unwrap_or(0.0);
+            self.feed_scroll_handle
+                .set_offset(point(px(0.0), px(-saved_y)));
+        } else {
+            self.feed_scroll_handle.set_offset(point(px(0.0), px(0.0)));
+        }
         cx.notify();
     }
 
@@ -25,10 +161,7 @@ impl PinterestApp {
         self.local_filter_input
             .update(cx, |input, cx| input.set_value("", window, cx));
         if !self.local_filter_query.is_empty() {
-            self.local_filter_query.clear();
-            self.feed_scroll_handle
-                .scroll_to_item(0, ScrollStrategy::Top);
-            cx.notify();
+            self.set_local_filter_query(String::new(), cx);
         }
     }
 
@@ -38,10 +171,17 @@ impl PinterestApp {
             cx.notify();
             return;
         }
+        if self.feed_type == FeedType::Homefeed && !self.feed_items.is_empty() {
+            return;
+        }
+        if self.capture_current_feed_scroll_position() {
+            self.persist_state();
+        }
         if !matches!(self.feed_type, FeedType::Search | FeedType::Homefeed) {
             self.board_feed_type = self.feed_mode_non_search();
         }
         self.feed_type = FeedType::Homefeed;
+        self.persist_state();
         self.start_new_feed(false, cx);
     }
 
@@ -69,6 +209,7 @@ impl PinterestApp {
             self.search_input
                 .update(cx, |input, cx| input.set_value(query.clone(), window, cx));
         }
+        self.capture_current_feed_scroll_position();
         record_search_history(&mut self.search_history, &query);
         self.persist_state();
 
@@ -77,6 +218,7 @@ impl PinterestApp {
         }
         self.active_search_query = Some(query);
         self.feed_type = FeedType::Search;
+        self.persist_state();
         window.focus(&self.focus_handle, cx);
         self.start_new_feed(false, cx);
     }
@@ -105,13 +247,18 @@ impl PinterestApp {
     pub fn clear_global_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search_input
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.active_search_query = None;
         if self.feed_type == FeedType::Search {
+            if self.capture_current_feed_scroll_position() {
+                self.persist_state();
+            }
+            self.active_search_query = None;
             self.feed_type = self.board_feed_type;
+            self.persist_state();
             if self.selected_board().is_some() {
                 self.start_new_feed(false, cx);
             } else {
                 self.feed_generation = self.feed_generation.wrapping_add(1);
+                self.pending_feed_scroll_restore = None;
                 self.is_loading_feed = false;
                 self.feed_error = None;
                 self.feed_items.clear();
@@ -121,10 +268,13 @@ impl PinterestApp {
                 self.cache_offset = 0;
                 self.feed_cache_exhausted = false;
                 self.has_more = false;
+                self.feed_scroll_handle.set_offset(point(px(0.0), px(0.0)));
                 self.set_status("Поиск сброшен");
                 cx.notify();
             }
         } else {
+            self.active_search_query = None;
+            self.persist_state();
             cx.notify();
         }
     }
@@ -137,9 +287,13 @@ impl PinterestApp {
     }
 
     pub fn toggle_or_return_feed_mode(&mut self, cx: &mut Context<Self>) {
+        if self.capture_current_feed_scroll_position() {
+            self.persist_state();
+        }
         match self.feed_type {
             FeedType::Search | FeedType::Homefeed => {
                 self.feed_type = self.board_feed_type;
+                self.persist_state();
                 self.start_new_feed(false, cx);
             }
             FeedType::SectionPins => {
@@ -151,14 +305,18 @@ impl PinterestApp {
                         cx.notify();
                     });
                 }
+                self.persisted_selected_section_id = None;
                 self.feed_type = FeedType::BoardPins;
                 self.board_feed_type = FeedType::BoardPins;
+                self.persist_state();
                 self.start_new_feed(false, cx);
             }
             other => {
                 let next = crate::ui::feed::toggle_feed_type(other);
                 self.board_feed_type = next;
                 self.feed_type = next;
+                self.persisted_selected_section_id = None;
+                self.persist_state();
                 self.start_new_feed(false, cx);
             }
         }
@@ -232,9 +390,30 @@ impl PinterestApp {
         if force_refresh {
             self.cache
                 .clear_feed(&cache_board_id, self.feed_type.as_str());
+            if let Some(key) = self.current_feed_scroll_key() {
+                if self.feed_scroll_positions.remove(&key).is_some() {
+                    self.persist_state();
+                }
+            }
         }
 
         self.feed_generation = self.feed_generation.wrapping_add(1);
+        self.pending_feed_scroll_restore = if !force_refresh {
+            self.current_feed_scroll_key().and_then(|feed_key| {
+                self.feed_scroll_positions
+                    .get(&feed_key)
+                    .copied()
+                    .filter(|&offset_y| offset_y > MIN_SAVED_FEED_SCROLL_OFFSET)
+                    .map(|target_offset_y| PendingFeedScrollRestore {
+                        feed_key,
+                        feed_generation: self.feed_generation,
+                        target_offset_y,
+                        applied_once: false,
+                    })
+            })
+        } else {
+            None
+        };
         self.is_loading_feed = false;
         self.feed_error = None;
         self.feed_items.clear();
@@ -244,8 +423,8 @@ impl PinterestApp {
         self.cache_offset = 0;
         self.feed_cache_exhausted = false;
         self.has_more = true;
-        self.feed_scroll_handle
-            .scroll_to_item(0, ScrollStrategy::Top);
+        self.feed_scroll_handle.set_offset(point(px(0.0), px(0.0)));
+        self.feed_last_observed_scroll.set((0.0, 0.0));
         self.load_next_batch(cx);
     }
 
@@ -404,12 +583,27 @@ impl PinterestApp {
                 match task_res {
                     Ok(Ok((items, next_cursor, has_more))) => {
                         state.feed_error = None;
-                        append_unique_feed_items(&mut state.feed_items, items);
+                        let added = append_unique_feed_items(&mut state.feed_items, items);
                         state.feed_items_version = state.feed_items_version.wrapping_add(1);
                         state.current_bookmark = next_cursor.bookmark;
                         state.cache_offset = next_cursor.cache_offset;
                         state.feed_cache_exhausted = next_cursor.cache_exhausted;
                         state.has_more = has_more;
+                        if let Some(pending) = state.pending_feed_scroll_restore.as_mut() {
+                            if pending.feed_generation == feed_generation
+                                && state.local_filter_query.trim().is_empty()
+                            {
+                                if added > 0 {
+                                    let target_y = pending.target_offset_y;
+                                    pending.applied_once = true;
+                                    state
+                                        .feed_scroll_handle
+                                        .set_offset(point(px(0.0), px(-target_y)));
+                                } else if !has_more {
+                                    state.pending_feed_scroll_restore = None;
+                                }
+                            }
+                        }
                         if let Some(active_pin_id) = state
                             .active_tab_idx
                             .and_then(|idx| state.open_tabs.get(idx))
@@ -435,12 +629,14 @@ impl PinterestApp {
                     Ok(Err(e)) => {
                         let msg = e.to_string();
                         state.has_more = false;
+                        state.pending_feed_scroll_restore = None;
                         state.feed_error = Some(msg.clone());
                         state.set_error_status(format!("Ошибка: {}", msg));
                     }
                     Err(e) => {
                         let msg = format!("Ошибка потока: {}", e);
                         state.has_more = false;
+                        state.pending_feed_scroll_restore = None;
                         state.feed_error = Some(msg.clone());
                         state.set_error_status(msg);
                     }
@@ -461,6 +657,7 @@ impl PinterestApp {
             return;
         };
         let next = visible_indices[next_vis_pos];
+        self.pending_feed_scroll_restore = None;
         self.selected_feed_idx = Some(next);
         self.feed_scroll_handle
             .scroll_to_item(next_vis_pos, ScrollStrategy::Center);

@@ -51,6 +51,7 @@ fn parse_pin_object_handles_fallbacks_and_rejects_invalid_items() {
     assert_eq!(p.title, "Grid Title");
     assert_eq!(p.description, "Grid Desc");
     assert_eq!(p.author, "alice_u");
+    assert_eq!(p.author_username.as_deref(), Some("alice_u"));
     assert_eq!(p.board, "Default Board");
     assert_eq!(p.link, "https://example.com/item");
     assert_eq!(p.preview_url, "https://i.pinimg.com/736x/123.jpg");
@@ -69,6 +70,7 @@ fn parse_pin_object_handles_fallbacks_and_rejects_invalid_items() {
     )
     .unwrap();
     assert_eq!(p_orig_only.author, "Неизвестен");
+    assert_eq!(p_orig_only.author_username, None);
     assert_eq!(
         p_orig_only.preview_url,
         "https://i.pinimg.com/originals/124.png"
@@ -133,6 +135,7 @@ fn dedupe_related_pins_excludes_source_and_preserves_first_seen_order() {
         title: title.into(),
         description: String::new(),
         author: "A".into(),
+        author_username: None,
         board: "B".into(),
         link: String::new(),
         pin_url: format!("https://www.pinterest.com/pin/{id}/"),

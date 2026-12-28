@@ -3,6 +3,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::*;
 use gpui_kit::component::dialog::{DialogFooter, DialogId};
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::select::Select;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -58,8 +59,13 @@ pub fn open_add_pin_dialog_window(
             error_message,
             is_submitting,
             board_name,
+            add_section_select,
+            has_sections,
         ) = {
             let app = app_entity.read(cx);
+            let has_sections = app
+                .selected_own_board()
+                .is_some_and(|b| app.sections_select_items_for_board(&b.id).len() > 1);
             (
                 app.add_form.image_url.clone(),
                 app.add_form.title.clone(),
@@ -71,6 +77,8 @@ pub fn open_add_pin_dialog_window(
                 app.selected_own_board()
                     .map(|b| b.name)
                     .unwrap_or_else(|| "Не выбрана".into()),
+                app.add_section_select.clone(),
+                has_sections,
             )
         };
 
@@ -185,6 +193,25 @@ pub fn open_add_pin_dialog_window(
                     .child(Input::new(&title_input).small().disabled(is_submitting))
                     .child(Input::new(&description_input).small().disabled(is_submitting))
                     .child(Input::new(&link_input).small().disabled(is_submitting))
+                    .when(has_sections, |col| {
+                        col.child(
+                            div()
+                                .v_flex()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("Поддоска"),
+                                )
+                                .child(
+                                    Select::new(&add_section_select)
+                                        .small()
+                                        .disabled(is_submitting)
+                                        .placeholder("Всю доску (без поддоски)"),
+                                ),
+                        )
+                    })
                     .when_some(error_message, |col, err| {
                         col.child(
                             div()

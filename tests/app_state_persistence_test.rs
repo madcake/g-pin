@@ -1,10 +1,11 @@
 use gpin::cache::AppCache;
-use gpin::models::{AppThemePreference, Board, PinData, SavedAppState, SavedTabState};
+use gpin::models::{AppThemePreference, Board, FeedType, PinData, SavedAppState, SavedTabState};
 use gpin::state::resolve_selected_board_id;
 use gpin::state::tabs::{
     SavePinOutcome, default_pin_save_dir, execute_pin_save,
     prepare_pin_save_prompt_args_with_dir, resolve_preferred_pin_save_dir,
 };
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 fn temp_cache(name: &str) -> (AppCache, PathBuf) {
@@ -27,6 +28,7 @@ fn sample_pin(id: &str) -> PinData {
         title: format!("Pin {id}"),
         description: "Desc".into(),
         author: "Alice".into(),
+        author_username: None,
         board: "Board".into(),
         link: String::new(),
         pin_url: format!("https://www.pinterest.com/pin/{id}/"),
@@ -45,6 +47,9 @@ fn app_state_roundtrip_saves_board_open_pins_active_pin_and_dialog_dir() {
 
     let state = SavedAppState {
         selected_board_id: Some("board_2".into()),
+        selected_section_id: Some("sec_99".into()),
+        selected_feed_type: Some(FeedType::SectionPins),
+        active_search_query: Some("bauhaus chair".into()),
         open_pins: vec![sample_pin("101"), sample_pin("202")],
         open_tabs: vec![
             SavedTabState {
@@ -72,11 +77,18 @@ fn app_state_roundtrip_saves_board_open_pins_active_pin_and_dialog_dir() {
         default_save_dir: Some(save_dir.clone()),
         theme_preference: gpin::models::AppThemePreference::Dark,
         search_history: vec!["bauhaus".into(), "ceramic lamp".into()],
+        feed_scroll_positions: BTreeMap::from([
+            ("pins:board_2".to_string(), 642.5),
+            ("homefeed".to_string(), 1200.0),
+        ]),
     };
 
     cache.save_app_state(&state).unwrap();
     let loaded = cache.load_app_state();
     assert_eq!(loaded, state);
+
+    let legacy_empty: SavedAppState = serde_json::from_str("{}").unwrap();
+    assert!(legacy_empty.feed_scroll_positions.is_empty());
 
     let _ = std::fs::remove_dir_all(root);
 }

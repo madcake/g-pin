@@ -38,9 +38,18 @@ pub fn parse_pin_object(item: &Value, default_board: &str) -> Option<PinData> {
         .to_string();
     let orig_size = parse_image_dimensions(orig_variant);
 
+    let author_username = item["pinner"]["username"]
+        .as_str()
+        .or_else(|| item["origin_pinner"]["username"].as_str())
+        .or_else(|| item["native_creator"]["username"].as_str())
+        .map(|s| s.trim().trim_start_matches('@').trim().to_string())
+        .filter(|s| !s.is_empty());
+
     let author = item["pinner"]["full_name"]
         .as_str()
         .or_else(|| item["pinner"]["username"].as_str())
+        .or_else(|| item["origin_pinner"]["full_name"].as_str())
+        .or_else(|| item["origin_pinner"]["username"].as_str())
         .unwrap_or("Неизвестен")
         .to_string();
 
@@ -64,6 +73,7 @@ pub fn parse_pin_object(item: &Value, default_board: &str) -> Option<PinData> {
             .unwrap_or("")
             .to_string(),
         author,
+        author_username,
         board,
         link: item["link"].as_str().unwrap_or("").to_string(),
         pin_url: format!("https://www.pinterest.com/pin/{}/", id),

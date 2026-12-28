@@ -1,10 +1,16 @@
 use gpui_kit::{px, size};
-use gpin::models::PinData;
-use gpin::ui::feed_delegate::{
-    CARD_BORDER_V, CARD_GAP, CARD_MARGIN_V, CARD_PADDING_H, CARD_PADDING_V,
-    DEFAULT_IMAGE_HEIGHT, FeedItemEntry, FeedLayoutCache, LOADING_CARD_HEIGHT, TITLE_HEIGHT,
-    TITLE_LINE_HEIGHT_PX, TITLE_MAX_LINES, compute_feed_item_sizes, feed_card_width,
+use gpin::models::{FeedType, PinData};
+use gpin::state::feed::{
+    MAX_SAVED_FEED_SCROLL_POSITIONS, feed_scroll_state_key, record_feed_scroll_position,
+    sanitize_feed_scroll_positions,
 };
+use gpin::ui::feed_delegate::{
+    BACK_TO_TOP_SCROLL_THRESHOLD, CARD_BORDER_V, CARD_GAP, CARD_MARGIN_V, CARD_PADDING_H,
+    CARD_PADDING_V, DEFAULT_IMAGE_HEIGHT, FeedItemEntry, FeedLayoutCache, LOADING_CARD_HEIGHT,
+    TITLE_HEIGHT, TITLE_LINE_HEIGHT_PX, TITLE_MAX_LINES, compute_feed_item_sizes,
+    compute_feed_scroll_metrics, feed_card_width,
+};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -14,6 +20,7 @@ fn sample_pin(id: &str, title: &str) -> PinData {
         title: title.into(),
         description: String::new(),
         author: "author".into(),
+        author_username: None,
         board: "board".into(),
         link: String::new(),
         pin_url: format!("https://pinterest.com/pin/{id}/"),
@@ -161,4 +168,90 @@ fn feed_card_width_fits_panel_without_overflowing_at_min_and_narrow_widths() {
     assert_eq!(feed_card_width(280.0), 248.0);
     assert_eq!(feed_card_width(180.0), 148.0);
     assert_eq!(feed_card_width(100.0), 88.0);
+}
+
+#[test]
+fn compute_feed_scroll_metrics_handles_progress_clamping_and_back_to_top() {
+    let non_scrollable = compute_feed_scroll_metrics(150.0, 0.5);
+    assert!(!non_scrollable.is_scrollable);
+    assert_eq!(non_scrollable.progress, 0.0);
+    assert_eq!(non_scrollable.percent, 0);
+    assert!(!non_scrollable.show_back_to_top);
+
+    let top = compute_feed_scroll_metrics(0.0, 1000.0);
+    assert!(top.is_scrollable);
+    assert_eq!(top.progress, 0.0);
+    assert_eq!(top.percent, 0);
+    assert!(!top.show_back_to_top);
+
+    let below_threshold = compute_feed_scroll_metrics(BACK_TO_TOP_SCROLL_THRESHOLD - 1.0, 1000.0);
+    assert!(!below_threshold.show_back_to_top);
+
+    let mid = compute_feed_scroll_metrics(500.0, 1000.0);
+    assert!(mid.is_scrollable);
+    assert!((mid.progress - 0.5).abs() < 1e-6);
+    assert_eq!(mid.percent, 50);
+    assert!(mid.show_back_to_top);
+
+    let overflowed = compute_feed_scroll_metrics(2500.0, 1000.0);
+    assert_eq!(overflowed.offset_y, 1000.0);
+    assert_eq!(overflowed.progress, 1.0);
+    assert_eq!(overflowed.percent, 100);
+    assert!(overflowed.show_back_to_top);
+
+    let invalid = compute_feed_scroll_metrics(f32::NAN, 800.0);
+    assert!(invalid.is_scrollable);
+    assert_eq!(invalid.offset_y, 0.0);
+    assert_eq!(invalid.progress, 0.0);
+    assert!(!invalid.show_back_to_top);
+}
+
+#[test]
+fn feed_scroll_state_key_and_recording_preserve_and_sanitize_positions() {
+    assert_eq!(
+        feed_scroll_state_key(FeedType::Homefeed, Some("b1"), None, None).as_deref(),
+        Some("homefeed")
+    );
+    assert_eq!(
+        feed_scroll_state_key(FeedType::BoardPins, Some("b1"), None, None).as_deref(),
+        Some("pins:b1")
+    );
+    assert_eq!(
+        feed_scroll_state_key(FeedType::Recommendations, Some("b1"), None, None).as_deref(),
+        Some("recs:b1")
+    );
+    assert_eq!(
+        feed_scroll_state_key(FeedType::SectionPins, Some("b1"), Some("sec_9"), None).as_deref(),
+        Some("section:sec_9")
+    );
+    assert_eq!(
+        feed_scroll_state_key(FeedType::Search, Some("b1"), None, Some("  Bauhaus Lamp ")).as_deref(),
+        Some("search:q_bauhaus_lamp")
+    );
+    assert_eq!(feed_scroll_state_key(FeedType::BoardPins, None, None, None), None);
+
+    let mut positions = BTreeMap::new();
+    assert!(!record_feed_scroll_position(&mut positions, "pins:b1", 0.5));
+    assert!(positions.is_empty());
+
+    assert!(record_feed_scroll_position(&mut positions, "pins:b1", 345.67));
+    assert_eq!(positions.get("pins:b1"), Some(&345.7));
+    assert!(!record_feed_scroll_position(&mut positions, "pins:b1", 345.72));
+
+    // Сброс обратно к началу удаляет сохранённую позицию
+    assert!(record_feed_scroll_position(&mut positions, "pins:b1", 0.0));
+    assert!(!positions.contains_key("pins:b1"));
+
+    // Проверка санитизации и ограничения числа записей
+    let mut raw = BTreeMap::new();
+    raw.insert("".to_string(), 100.0);
+    raw.insert("tiny".to_string(), 0.4);
+    raw.insert("nan".to_string(), f32::NAN);
+    for i in 0..(MAX_SAVED_FEED_SCROLL_POSITIONS + 20) {
+        raw.insert(format!("pins:{i:03}"), (i as f32) + 10.0);
+    }
+    let sanitized = sanitize_feed_scroll_positions(raw);
+    assert_eq!(sanitized.len(), MAX_SAVED_FEED_SCROLL_POSITIONS);
+    assert!(!sanitized.contains_key("tiny"));
+    assert!(!sanitized.contains_key("nan"));
 }

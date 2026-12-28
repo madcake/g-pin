@@ -1,11 +1,12 @@
 use gpui_kit::{Point, ScrollHandle, point, px};
-use gpin::models::PinData;
+use gpin::models::{PinData, RecPinEntry};
 use gpin::ui::dock_panels::should_update_recs_panel_width;
 use gpin::ui::recs_grid::{
     RECS_CARD_CHROME_HEIGHT, RECS_CARD_TEXT_ONLY_HEIGHT, RECS_DEFAULT_PANEL_WIDTH, RECS_GRID_COLS,
     RECS_GRID_GAP_PX, RECS_MIN_ROW_SPAN, RECS_ROW_HEIGHT_PX, build_recs_grid_areas,
     build_recs_grid_areas_for_panel_width, rec_grid_item_id, recs_image_width_for_panel,
     recs_row_span_for_dims, recs_row_span_for_dims_and_width, recs_scroll_element_id,
+    should_auto_load_more_recs,
 };
 use std::path::PathBuf;
 
@@ -15,6 +16,7 @@ fn sample_pin(id: &str, title: &str) -> PinData {
         title: title.into(),
         description: String::new(),
         author: "author".into(),
+        author_username: None,
         board: "board".into(),
         link: String::new(),
         pin_url: format!("https://pinterest.com/pin/{id}/"),
@@ -76,11 +78,21 @@ fn build_recs_grid_areas_packs_two_columns_without_overlaps_and_adapts_to_panel_
     let square_path = write_temp_png("rec_square.png", 300, 300);
 
     let recs = vec![
-        (sample_pin("1", "Tall"), Some(tall_path.clone())),
-        (sample_pin("2", "Wide"), Some(wide_path.clone())),
-        (sample_pin("1", "DuplicateId"), Some(square_path.clone())),
-        (sample_pin("4", "NoImg"), None),
+        RecPinEntry::from_pin(sample_pin("1", "Tall"), Some(tall_path.clone())),
+        RecPinEntry::from_pin(sample_pin("2", "Wide"), Some(wide_path.clone())),
+        RecPinEntry::from_pin(sample_pin("1", "DuplicateId"), Some(square_path.clone())),
+        RecPinEntry::from_pin(sample_pin("4", "NoImg"), None),
     ];
+
+    assert_eq!(recs[0].image_dims, Some((200, 500)));
+    assert_eq!(recs[1].image_dims, Some((500, 200)));
+    assert_eq!(recs[2].image_dims, Some((300, 300)));
+    assert_eq!(recs[3].image_dims, None);
+
+    // Кешированные размеры позволяют перестраивать сетку даже без повторного обращения к диску
+    let _ = std::fs::remove_file(&tall_path);
+    let _ = std::fs::remove_file(&wide_path);
+    let _ = std::fs::remove_file(&square_path);
 
     let areas_narrow = build_recs_grid_areas(&recs);
     let areas_wide = build_recs_grid_areas_for_panel_width(&recs, 620.0);
@@ -108,9 +120,12 @@ fn build_recs_grid_areas_packs_two_columns_without_overlaps_and_adapts_to_panel_
     assert!(!should_update_recs_panel_width(340.0, 343.0));
     assert!(should_update_recs_panel_width(340.0, 420.0));
 
-    let _ = std::fs::remove_file(tall_path);
-    let _ = std::fs::remove_file(wide_path);
-    let _ = std::fs::remove_file(square_path);
+    // Порог автоматической подгрузки рекомендаций при приближении к низу
+    assert!(!should_auto_load_more_recs(0.0, 0.0, true, false));
+    assert!(!should_auto_load_more_recs(500.0, 1000.0, true, false));
+    assert!(should_auto_load_more_recs(820.0, 1000.0, true, false));
+    assert!(!should_auto_load_more_recs(820.0, 1000.0, false, false));
+    assert!(!should_auto_load_more_recs(820.0, 1000.0, true, true));
 }
 
 #[test]

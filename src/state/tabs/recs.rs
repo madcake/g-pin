@@ -1,21 +1,28 @@
 use super::{PinterestApp, PIN_RECS_PAGE_SIZE};
-use crate::models::PinData;
+use crate::models::{PinData, RecPinEntry};
 use crate::ui::recs_grid::build_recs_grid_areas_for_panel_width;
 use gpui_kit::{Context, ScrollHandle};
 use std::path::PathBuf;
 
+pub fn recs_from_pin_pairs(pairs: Vec<(PinData, Option<PathBuf>)>) -> Vec<RecPinEntry> {
+    pairs
+        .into_iter()
+        .map(|(pin, preview_path)| RecPinEntry::from_pin(pin, preview_path))
+        .collect()
+}
+
 pub fn append_unique_recommendations(
-    recommendations: &mut Vec<(PinData, Option<PathBuf>)>,
-    incoming: Vec<(PinData, Option<PathBuf>)>,
+    recommendations: &mut Vec<RecPinEntry>,
+    incoming: Vec<RecPinEntry>,
     source_pin_id: &str,
 ) {
-    for (p, path) in incoming {
-        if p.id != source_pin_id
+    for entry in incoming {
+        if entry.pin.id != source_pin_id
             && !recommendations
                 .iter()
-                .any(|(existing, _)| existing.id == p.id)
+                .any(|existing| existing.pin.id == entry.pin.id)
         {
-            recommendations.push((p, path));
+            recommendations.push(entry);
         }
     }
 }
@@ -54,7 +61,8 @@ impl PinterestApp {
                     let (pins, bm, source) = client
                         .pin_recommendations_initial(&pin, PIN_RECS_PAGE_SIZE)
                         .await?;
-                    let items = client.download_pin_previews(pins).await;
+                    let pairs = client.download_pin_previews(pins).await;
+                    let items = recs_from_pin_pairs(pairs);
                     Ok::<_, anyhow::Error>((items, bm, source))
                 })
                 .await;
@@ -119,7 +127,8 @@ impl PinterestApp {
                     let (pins, next_bm) = client
                         .pin_recommendations_page(&pin_id_req, &source, PIN_RECS_PAGE_SIZE, bm)
                         .await?;
-                    let items = client.download_pin_previews(pins).await;
+                    let pairs = client.download_pin_previews(pins).await;
+                    let items = recs_from_pin_pairs(pairs);
                     Ok::<_, anyhow::Error>((items, next_bm))
                 })
                 .await;
@@ -151,6 +160,14 @@ impl PinterestApp {
             });
         })
         .detach();
+    }
+
+    pub fn scroll_active_tab_recs_to_top(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab_idx.and_then(|idx| self.open_tabs.get(idx)) {
+            tab.recs_scroll_handle
+                .set_offset(gpui_kit::point(gpui_kit::px(0.0), gpui_kit::px(0.0)));
+            cx.notify();
+        }
     }
 
     pub fn update_recs_panel_width(&mut self, measured_width: f32, cx: &mut Context<Self>) {

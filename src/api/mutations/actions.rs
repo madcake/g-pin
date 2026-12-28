@@ -184,6 +184,16 @@ impl PinterestClient {
         board_id: &str,
         pin_id: &str,
     ) -> Result<reqwest::Request> {
+        self.build_repin_request_with_section(post_url, board_id, None, pin_id)
+    }
+
+    pub fn build_repin_request_with_section(
+        &self,
+        post_url: &str,
+        board_id: &str,
+        section_id: Option<&str>,
+        pin_id: &str,
+    ) -> Result<reqwest::Request> {
         let board_id = board_id.trim();
         let pin_id = pin_id.trim();
         if board_id.is_empty() {
@@ -193,11 +203,16 @@ impl PinterestClient {
             return Err(anyhow!("Не указан ID пина для репина"));
         }
 
+        let mut options = json!({
+            "board_id": board_id,
+            "pin_id": pin_id,
+        });
+        if let Some(sec_id) = section_id.map(str::trim).filter(|s| !s.is_empty()) {
+            options["section"] = json!(sec_id);
+        }
+
         let data_param = json!({
-            "options": {
-                "board_id": board_id,
-                "pin_id": pin_id,
-            },
+            "options": options,
             "context": {}
         });
 
@@ -212,7 +227,16 @@ impl PinterestClient {
     }
 
     pub async fn repin(&self, board_id: &str, pin_id: &str) -> Result<()> {
-        self.repin_with(REPIN_ENDPOINT, board_id, pin_id, |req| {
+        self.repin_to_section(board_id, None, pin_id).await
+    }
+
+    pub async fn repin_to_section(
+        &self,
+        board_id: &str,
+        section_id: Option<&str>,
+        pin_id: &str,
+    ) -> Result<()> {
+        self.repin_to_section_with(REPIN_ENDPOINT, board_id, section_id, pin_id, |req| {
             let client = self.clone();
             async move { client.execute_mutation_request(req).await }
         })
@@ -230,7 +254,23 @@ impl PinterestClient {
         F: FnOnce(reqwest::Request) -> Fut,
         Fut: Future<Output = Result<(reqwest::StatusCode, String)>>,
     {
-        let req = self.build_repin_request(post_url, board_id, pin_id)?;
+        self.repin_to_section_with(post_url, board_id, None, pin_id, executor)
+            .await
+    }
+
+    pub async fn repin_to_section_with<F, Fut>(
+        &self,
+        post_url: &str,
+        board_id: &str,
+        section_id: Option<&str>,
+        pin_id: &str,
+        executor: F,
+    ) -> Result<()>
+    where
+        F: FnOnce(reqwest::Request) -> Fut,
+        Fut: Future<Output = Result<(reqwest::StatusCode, String)>>,
+    {
+        let req = self.build_repin_request_with_section(post_url, board_id, section_id, pin_id)?;
         let (status, body) = executor(req).await?;
         parse_mutation_response(status, &body, "репина")
     }
@@ -306,25 +346,30 @@ impl PinterestClient {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn build_create_pin_request_with_method(
+    pub fn build_create_pin_request_with_section(
         &self,
         post_url: &str,
         board_id: &str,
+        section_id: Option<&str>,
         image_url: &str,
         title: &str,
         description: &str,
         link: &str,
         method: CreatePinMethod,
     ) -> Result<reqwest::Request> {
+        let mut options = json!({
+            "board_id": board_id,
+            "image_url": image_url,
+            "title": title,
+            "description": description,
+            "link": link,
+            "method": method.as_str()
+        });
+        if let Some(sec_id) = section_id.map(str::trim).filter(|s| !s.is_empty()) {
+            options["section"] = json!(sec_id);
+        }
         let data_param = json!({
-            "options": {
-                "board_id": board_id,
-                "image_url": image_url,
-                "title": title,
-                "description": description,
-                "link": link,
-                "method": method.as_str()
-            },
+            "options": options,
             "context": {}
         });
 
@@ -336,6 +381,29 @@ impl PinterestClient {
                 ("data", data_param.to_string()),
             ])
             .build()?)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_create_pin_request_with_method(
+        &self,
+        post_url: &str,
+        board_id: &str,
+        image_url: &str,
+        title: &str,
+        description: &str,
+        link: &str,
+        method: CreatePinMethod,
+    ) -> Result<reqwest::Request> {
+        self.build_create_pin_request_with_section(
+            post_url,
+            board_id,
+            None,
+            image_url,
+            title,
+            description,
+            link,
+            method,
+        )
     }
 
     pub fn build_create_pin_request(
@@ -366,8 +434,22 @@ impl PinterestClient {
         description: &str,
         link: &str,
     ) -> Result<()> {
-        self.create_pin_with_method(
+        self.create_pin_to_section_from_url(board_id, None, image_url, title, description, link)
+            .await
+    }
+
+    pub async fn create_pin_to_section_from_url(
+        &self,
+        board_id: &str,
+        section_id: Option<&str>,
+        image_url: &str,
+        title: &str,
+        description: &str,
+        link: &str,
+    ) -> Result<()> {
+        self.create_pin_with_method_and_section(
             board_id,
+            section_id,
             image_url,
             title,
             description,
@@ -386,9 +468,33 @@ impl PinterestClient {
         link: &str,
         method: CreatePinMethod,
     ) -> Result<()> {
-        self.create_pin_with_method_and_executor(
+        self.create_pin_with_method_and_section(
+            board_id,
+            None,
+            image_url,
+            title,
+            description,
+            link,
+            method,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_pin_with_method_and_section(
+        &self,
+        board_id: &str,
+        section_id: Option<&str>,
+        image_url: &str,
+        title: &str,
+        description: &str,
+        link: &str,
+        method: CreatePinMethod,
+    ) -> Result<()> {
+        self.create_pin_with_section_and_executor(
             CREATE_PIN_ENDPOINT,
             board_id,
+            section_id,
             image_url,
             title,
             description,
@@ -446,9 +552,41 @@ impl PinterestClient {
         F: FnOnce(reqwest::Request) -> Fut,
         Fut: Future<Output = Result<(reqwest::StatusCode, String)>>,
     {
-        let req = self.build_create_pin_request_with_method(
+        self.create_pin_with_section_and_executor(
             post_url,
             board_id,
+            None,
+            image_url,
+            title,
+            description,
+            link,
+            method,
+            executor,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_pin_with_section_and_executor<F, Fut>(
+        &self,
+        post_url: &str,
+        board_id: &str,
+        section_id: Option<&str>,
+        image_url: &str,
+        title: &str,
+        description: &str,
+        link: &str,
+        method: CreatePinMethod,
+        executor: F,
+    ) -> Result<()>
+    where
+        F: FnOnce(reqwest::Request) -> Fut,
+        Fut: Future<Output = Result<(reqwest::StatusCode, String)>>,
+    {
+        let req = self.build_create_pin_request_with_section(
+            post_url,
+            board_id,
+            section_id,
             image_url,
             title,
             description,
@@ -467,9 +605,30 @@ impl PinterestClient {
         description: &str,
         link: &str,
     ) -> Result<()> {
-        let uploaded_url = self.upload_image(file_path).await?;
-        self.create_pin_with_method(
+        self.create_pin_to_section_from_local_file(
             board_id,
+            None,
+            file_path,
+            title,
+            description,
+            link,
+        )
+        .await
+    }
+
+    pub async fn create_pin_to_section_from_local_file(
+        &self,
+        board_id: &str,
+        section_id: Option<&str>,
+        file_path: &Path,
+        title: &str,
+        description: &str,
+        link: &str,
+    ) -> Result<()> {
+        let uploaded_url = self.upload_image(file_path).await?;
+        self.create_pin_with_method_and_section(
+            board_id,
+            section_id,
             &uploaded_url,
             title,
             description,

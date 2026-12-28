@@ -1,4 +1,4 @@
-use crate::models::{OpenPinTab, PinData, PinRecsSource};
+use crate::models::{OpenPinTab, PinRecsSource, RecPinEntry};
 use crate::state::PinterestApp;
 use crate::state::tabs::tab_open_mode_for_mouse_down;
 use gpui_kit::component::button::*;
@@ -6,7 +6,6 @@ use gpui_kit::component::grid_layout::{GridArea, GridItem, grid_layout};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::path::PathBuf;
 
 pub const RECS_GRID_COLS: usize = 2;
 pub const RECS_ROW_HEIGHT_REMS: f32 = 0.5;
@@ -71,24 +70,38 @@ pub fn recs_row_span_for_dims(dims: Option<(u32, u32)>, has_preview: bool) -> us
     )
 }
 
+pub fn should_auto_load_more_recs(
+    offset_y: f32,
+    max_offset_y: f32,
+    has_bookmark: bool,
+    is_loading: bool,
+) -> bool {
+    has_bookmark
+        && !is_loading
+        && max_offset_y.is_finite()
+        && max_offset_y > 1.0
+        && offset_y + 200.0 >= max_offset_y
+}
+
 pub fn build_recs_grid_areas_for_panel_width(
-    recommendations: &[(PinData, Option<PathBuf>)],
+    recommendations: &[RecPinEntry],
     panel_width: f32,
 ) -> Vec<GridArea> {
     let image_width = recs_image_width_for_panel(panel_width);
     let mut col_rows = [0usize; RECS_GRID_COLS];
     let mut areas = Vec::with_capacity(recommendations.len());
 
-    for (idx, (pin, preview_path)) in recommendations.iter().enumerate() {
+    for (idx, entry) in recommendations.iter().enumerate() {
         let col = if col_rows[0] <= col_rows[1] { 0 } else { 1 };
         let row = col_rows[col];
-        let dims = preview_path
-            .as_ref()
-            .and_then(|p| image::image_dimensions(p).ok());
-        let row_span = recs_row_span_for_dims_and_width(dims, preview_path.is_some(), image_width);
+        let row_span = recs_row_span_for_dims_and_width(
+            entry.image_dims,
+            entry.preview_path.is_some(),
+            image_width,
+        );
 
         areas.push(
-            GridArea::new(rec_grid_item_id(idx, &pin.id))
+            GridArea::new(rec_grid_item_id(idx, &entry.pin.id))
                 .col(col)
                 .row(row)
                 .col_span(1)
@@ -100,7 +113,7 @@ pub fn build_recs_grid_areas_for_panel_width(
     areas
 }
 
-pub fn build_recs_grid_areas(recommendations: &[(PinData, Option<PathBuf>)]) -> Vec<GridArea> {
+pub fn build_recs_grid_areas(recommendations: &[RecPinEntry]) -> Vec<GridArea> {
     build_recs_grid_areas_for_panel_width(recommendations, RECS_DEFAULT_PANEL_WIDTH)
 }
 
@@ -229,7 +242,9 @@ pub fn render_recs_section(
                         tab.recommendations
                             .iter()
                             .enumerate()
-                            .map(|(idx, (rec_pin, rec_path))| {
+                            .map(|(idx, entry)| {
+                                let rec_pin = &entry.pin;
+                                let rec_path = &entry.preview_path;
                                 let rec_title: String =
                                     rec_pin.display_title(true).chars().take(55).collect();
                                 let meta_text = if rec_pin.repin_count > 0 {

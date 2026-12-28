@@ -1,6 +1,7 @@
 use gpui_kit::component::grid_layout::GridLayoutState;
 use gpui_kit::{Entity, ScrollHandle};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +83,8 @@ pub struct PinData {
     pub title: String,
     pub description: String,
     pub author: String,
+    #[serde(default)]
+    pub author_username: Option<String>,
     pub board: String,
     pub link: String,
     pub pin_url: String,
@@ -172,6 +175,12 @@ pub struct SavedAppState {
     #[serde(default)]
     pub selected_board_id: Option<String>,
     #[serde(default)]
+    pub selected_section_id: Option<String>,
+    #[serde(default)]
+    pub selected_feed_type: Option<FeedType>,
+    #[serde(default)]
+    pub active_search_query: Option<String>,
+    #[serde(default)]
     pub open_pins: Vec<PinData>,
     #[serde(default)]
     pub open_tabs: Vec<SavedTabState>,
@@ -187,6 +196,8 @@ pub struct SavedAppState {
     pub search_history: Vec<String>,
     #[serde(default)]
     pub theme_preference: AppThemePreference,
+    #[serde(default)]
+    pub feed_scroll_positions: BTreeMap<String, f32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -198,6 +209,26 @@ pub struct ClosedTabEntry {
     pub zoom: f32,
     pub pan_x: f32,
     pub pan_y: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct RecPinEntry {
+    pub pin: PinData,
+    pub preview_path: Option<PathBuf>,
+    pub image_dims: Option<(u32, u32)>,
+}
+
+impl RecPinEntry {
+    pub fn from_pin(pin: PinData, preview_path: Option<PathBuf>) -> Self {
+        let image_dims = preview_path
+            .as_ref()
+            .and_then(|p| image::image_dimensions(p).ok());
+        Self {
+            pin,
+            preview_path,
+            image_dims,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -219,7 +250,7 @@ pub struct OpenPinTab {
     pub target_pan_y: f32,
     pub zoom_anim_last_tick_ms: Option<u64>,
     pub drag_anchor: Option<(f32, f32)>,
-    pub recommendations: Vec<(PinData, Option<PathBuf>)>,
+    pub recommendations: Vec<RecPinEntry>,
     pub recs_grid_state: Entity<GridLayoutState>,
     pub recs_scroll_handle: ScrollHandle,
     pub rec_bookmark: Option<String>,

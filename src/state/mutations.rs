@@ -2,6 +2,7 @@ use super::{DeletePinFeedback, PinterestApp, RepinFeedback};
 use crate::api::mutations::image_mime_for_path;
 use crate::models::{Board, FeedType};
 use crate::state::feed::remove_pin_from_feed_items;
+use gpui_kit::component::IndexPath;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::*;
@@ -163,19 +164,41 @@ impl PinterestApp {
 
         let board_id = board.id;
         let board_name = board.name;
+        let section_id = self.selected_repin_section_id(cx);
+        let section_title = section_id.as_deref().and_then(|sid| {
+            self.repin_section_select
+                .read(cx)
+                .selected_value()
+                .filter(|v| *v == sid)
+                .and_then(|_| {
+                    self.cached_board_sections
+                        .get(&board_id)
+                        .and_then(|list| list.iter().find(|s| s.id == sid))
+                        .map(|s| s.title.clone())
+                })
+        });
+        let target_label = match section_title {
+            Some(ref sec_title) => format!("{board_name} / {sec_title}"),
+            None => board_name.clone(),
+        };
         let rt = self.rt.clone();
         let cache = self.cache.clone();
 
         self.repinning_pin_id = Some(pin_id.clone());
         self.repin_feedback = None;
-        self.set_status(format!("Сохранение в «{}»...", board_name));
+        self.set_status(format!("Сохранение в «{}»...", target_label));
         cx.notify();
 
         cx.spawn(async move |this, cx| {
             let board_id_req = board_id.clone();
+            let section_id_req = section_id.clone();
             let pin_id_req = pin_id.clone();
             let res = rt
-                .spawn(async move { client.repin(&board_id_req, &pin_id_req).await })
+                .spawn(async move {
+                    client
+                        .repin_to_section(&board_id_req, section_id_req.as_deref(), &pin_id_req)
+                        .await
+                })
                 .await;
 
             let outcome: anyhow::Result<()> = match res {
@@ -183,18 +206,25 @@ impl PinterestApp {
                 Err(e) => Err(anyhow::anyhow!("Сбой задачи: {}", e)),
             };
             if outcome.is_ok() {
-                cache.clear_feed(&board_id, "pins");
+                cache.clear_feed(&board_id, FeedType::BoardPins.as_str());
+                if let Some(ref sec_id) = section_id {
+                    cache.clear_feed(&format!("section_{sec_id}"), FeedType::SectionPins.as_str());
+                }
             }
-            let feedback = format_repin_result(&pin_id, &board_name, &outcome);
+            let feedback = format_repin_result(&pin_id, &target_label, &outcome);
 
             let _ = this.update(cx, |s, cx| {
                 s.repinning_pin_id = None;
+                let active_section_id = s.selected_section().map(|sec| sec.id);
                 let will_refresh = should_refresh_feed_after_repin(
                     outcome.is_ok(),
                     s.selected_board_id.as_deref(),
                     s.feed_type,
                     &board_id,
-                );
+                ) || (outcome.is_ok()
+                    && s.feed_type == FeedType::SectionPins
+                    && section_id.is_some()
+                    && active_section_id == section_id);
                 if feedback.is_error {
                     s.set_error_status(feedback.message.clone());
                 } else if will_refresh {
@@ -439,12 +469,32 @@ impl PinterestApp {
     }
 
     pub fn open_add_pin_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.client.is_none() || self.selected_own_board().is_none() {
+        let Some(board) = self.selected_own_board() else {
+            self.set_error_status("Сначала войдите и выберите свою доску.");
+            cx.notify();
+            return;
+        };
+        if self.client.is_none() {
             self.set_error_status("Сначала войдите и выберите свою доску.");
             cx.notify();
             return;
         }
         self.add_form.error_message = None;
+        let section_items = self.sections_select_items_for_board(&board.id);
+        let active_sec_id = self.selected_section().map(|s| s.id);
+        self.add_section_select.update(cx, |sel, cx| {
+            sel.set_items(section_items.clone(), window, cx);
+            if let Some(ref sec_id) = active_sec_id {
+                if section_items.iter().any(|it| it.section_id == *sec_id) {
+                    sel.set_selected_value(sec_id, window, cx);
+                    return;
+                }
+            }
+            sel.set_selected_index(Some(IndexPath::default()), window, cx);
+        });
+        if !self.cached_board_sections.contains_key(&board.id) {
+            self.ensure_board_sections_loaded_for_selects(board.id.clone(), window, cx);
+        }
         if let Some(prev_id) = self.add_pin_dialog_id.take() {
             window.close_dialog_by_id(prev_id, cx);
         }
@@ -504,16 +554,29 @@ impl PinterestApp {
         let cache = self.cache.clone();
         let board_id = board.id.clone();
         let board_name = board.name.clone();
+        let section_id = self.selected_add_pin_section_id(cx);
+        let section_title = section_id.as_deref().and_then(|sid| {
+            self.cached_board_sections
+                .get(&board_id)
+                .and_then(|list| list.iter().find(|s| s.id == sid))
+                .map(|s| s.title.clone())
+        });
+        let target_label = match section_title {
+            Some(ref title_sec) => format!("{board_name} / {title_sec}"),
+            None => board_name.clone(),
+        };
 
         cx.spawn_in(window, async move |this, cx| {
             let board_id_req = board_id.clone();
+            let section_id_req = section_id.clone();
             let res = rt
                 .spawn(async move {
                     match source {
                         NewPinImageSource::LocalFile(path) => {
                             client
-                                .create_pin_from_local_file(
+                                .create_pin_to_section_from_local_file(
                                     &board_id_req,
+                                    section_id_req.as_deref(),
                                     &path,
                                     &title,
                                     &description,
@@ -523,8 +586,9 @@ impl PinterestApp {
                         }
                         NewPinImageSource::Url(image_url) => {
                             client
-                                .create_pin_from_url(
+                                .create_pin_to_section_from_url(
                                     &board_id_req,
+                                    section_id_req.as_deref(),
                                     &image_url,
                                     &title,
                                     &description,
@@ -546,14 +610,29 @@ impl PinterestApp {
                         state.add_form.title.update(cx, |f, cx| f.set_value("", window, cx));
                         state.add_form.description.update(cx, |f, cx| f.set_value("", window, cx));
                         state.add_form.link.update(cx, |f, cx| f.set_value("", window, cx));
+                        state.add_section_select.update(cx, |sel, cx| {
+                            sel.set_selected_index(Some(IndexPath::default()), window, cx);
+                        });
                         if let Some(dialog_id) = state.add_pin_dialog_id.take() {
                             window.close_dialog_by_id(dialog_id, cx);
                         } else {
                             window.close_dialog(cx);
                         }
-                        cache.clear_feed(&board_id, "pins");
-                        state.set_sticky_status(format!("Пин добавлен в «{}»!", board_name));
-                        state.start_new_feed_preserving_status(true, cx);
+                        cache.clear_feed(&board_id, FeedType::BoardPins.as_str());
+                        if let Some(ref sec_id) = section_id {
+                            cache.clear_feed(
+                                &format!("section_{sec_id}"),
+                                FeedType::SectionPins.as_str(),
+                            );
+                        }
+                        state.set_sticky_status(format!("Пин добавлен в «{}»!", target_label));
+                        let should_reload = matches!(
+                            state.feed_type,
+                            FeedType::BoardPins | FeedType::SectionPins
+                        ) && state.selected_board_id.as_deref() == Some(board_id.as_str());
+                        if should_reload {
+                            state.start_new_feed_preserving_status(true, cx);
+                        }
                     }
                     Ok(Err(e)) => {
                         let msg = format!("Ошибка публикации: {}", e);

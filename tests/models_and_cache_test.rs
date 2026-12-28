@@ -32,6 +32,7 @@ fn make_pin(id: &str, title: &str, description: &str, board: &str, author: &str)
         title: title.into(),
         description: description.into(),
         author: author.into(),
+        author_username: None,
         board: board.into(),
         link: String::new(),
         pin_url: format!("https://www.pinterest.com/pin/{id}/"),

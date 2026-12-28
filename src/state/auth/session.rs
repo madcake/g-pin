@@ -1,8 +1,8 @@
 use super::{build_board_select_items, validate_login_credentials};
 use crate::api::PinterestClient;
-use crate::models::{Board, BoardsSidebarTab};
-use crate::state::{PinterestApp, resolve_selected_board_id};
-use gpui_kit::component::select::SelectState;
+use crate::models::{Board, BoardSelectionTarget, BoardsSidebarTab, FeedType};
+use crate::state::{PinterestApp, SectionSelectItem, resolve_selected_board_id};
+use gpui_kit::component::IndexPath;
 use gpui_kit::*;
 
 impl PinterestApp {
@@ -182,32 +182,46 @@ impl PinterestApp {
         let first_idx = if items.is_empty() {
             None
         } else {
-            Some(gpui_kit::component::IndexPath::default())
+            Some(IndexPath::default())
         };
-        self.repin_board_select =
-            cx.new(|cx| SelectState::new(items, first_idx, window, cx).searchable(true));
+        self.repin_board_select.update(cx, |sel, cx| {
+            sel.set_items(items, window, cx);
+            sel.set_selected_index(first_idx, window, cx);
+        });
+
+        self.cached_board_sections.clear();
+        self.repin_sections_board_id = None;
+        self.repin_sections_loading_board_id = None;
+        if let Some(first_board_id) = boards.first().map(|b| b.id.clone()) {
+            self.on_repin_board_selected(first_board_id, window, cx);
+        } else {
+            self.repin_section_select.update(cx, |sel, cx| {
+                sel.set_items(vec![SectionSelectItem::none_option()], window, cx);
+                sel.set_selected_index(Some(IndexPath::default()), window, cx);
+            });
+        }
+        self.add_section_select.update(cx, |sel, cx| {
+            sel.set_items(vec![SectionSelectItem::none_option()], window, cx);
+            sel.set_selected_index(Some(IndexPath::default()), window, cx);
+        });
 
         let restored_board_id =
             resolve_selected_board_id(&boards, self.selected_board_id.as_deref());
-        self.boards = boards.clone();
-        self.selected_board_id = restored_board_id.clone();
-        self.selected_target = restored_board_id
+        let restored_board = restored_board_id
             .as_deref()
             .and_then(|id| boards.iter().find(|b| b.id == id))
-            .cloned()
-            .map(crate::models::BoardSelectionTarget::Board);
+            .cloned();
+        self.boards = boards.clone();
+        self.selected_board_id = restored_board_id.clone();
+        self.selected_target = restored_board.clone().map(BoardSelectionTarget::Board);
         self.following_loaded = false;
         self.followed_users.clear();
         self.followed_boards.clear();
         self.following_error = None;
         self.boards_list.update(cx, |list, cx| {
             let target_key = self.selected_target.as_ref().map(|t| match t {
-                crate::models::BoardSelectionTarget::Board(b) => {
-                    format!("board:{}", b.id)
-                }
-                crate::models::BoardSelectionTarget::Section { section, .. } => {
-                    format!("section:{}", section.id)
-                }
+                BoardSelectionTarget::Board(b) => format!("board:{}", b.id),
+                BoardSelectionTarget::Section { section, .. } => format!("section:{}", section.id),
             });
             let delegate = list.delegate_mut();
             delegate.set_boards(boards, "");
@@ -219,10 +233,104 @@ impl PinterestApp {
             cx.notify();
         });
 
-        self.persist_state();
-        if self.selected_board_id.is_some() {
-            self.start_new_feed(false, cx);
+        let restore_feed = self.pending_restore_feed_type.take();
+        let restore_section_id = self.persisted_selected_section_id.clone();
+        let restored_search_ok = self
+            .active_search_query
+            .as_deref()
+            .is_some_and(|q| !q.trim().is_empty());
+
+        match restore_feed {
+            Some(FeedType::Homefeed) => {
+                self.feed_type = FeedType::Homefeed;
+                self.start_new_feed(false, cx);
+            }
+            Some(FeedType::Search) if restored_search_ok => {
+                self.feed_type = FeedType::Search;
+                self.start_new_feed(false, cx);
+            }
+            Some(FeedType::Recommendations) if restored_board_id.is_some() => {
+                self.board_feed_type = FeedType::Recommendations;
+                self.feed_type = FeedType::Recommendations;
+                self.start_new_feed(false, cx);
+            }
+            Some(FeedType::SectionPins)
+                if restored_board.is_some() && restore_section_id.is_some() =>
+            {
+                let board = restored_board.expect("checked is_some");
+                let sec_id = restore_section_id.expect("checked is_some");
+                if let Some(client) = self.client.clone() {
+                    let auth_gen = self.auth_generation;
+                    let rt = self.rt.clone();
+                    let board_id_req = board.id.clone();
+                    self.set_status("Восстановление поддоски...");
+                    cx.spawn_in(window, async move |this, cx| {
+                        let res = rt
+                            .spawn(async move { client.fetch_board_sections(&board_id_req).await })
+                            .await;
+                        let _ = this.update_in(cx, |state, window, cx| {
+                            if state.auth_generation != auth_gen {
+                                return;
+                            }
+                            if let Ok(Ok(sections)) = res {
+                                state
+                                    .cached_board_sections
+                                    .insert(board.id.clone(), sections.clone());
+                                state.boards_list.update(cx, |list, cx| {
+                                    let q = list.delegate().last_query().to_string();
+                                    list.delegate_mut().set_board_sections(
+                                        &board.id,
+                                        sections.clone(),
+                                        &q,
+                                    );
+                                    cx.notify();
+                                });
+                                if let Some(section) =
+                                    sections.into_iter().find(|s| s.id == sec_id)
+                                {
+                                    state.boards_list.update(cx, |list, cx| {
+                                        let q = list.delegate().last_query().to_string();
+                                        list.delegate_mut().set_board_expanded(&board.id, true, &q);
+                                        if let Some(sec_ix) =
+                                            list.delegate().index_of_section(&section.id)
+                                        {
+                                            list.set_selected_index(Some(sec_ix), window, cx);
+                                        }
+                                        cx.notify();
+                                    });
+                                    state.select_board_target(
+                                        BoardSelectionTarget::Section { board, section },
+                                        cx,
+                                    );
+                                    return;
+                                }
+                            }
+                            state.persisted_selected_section_id = None;
+                            state.feed_type = FeedType::BoardPins;
+                            state.board_feed_type = FeedType::BoardPins;
+                            state.persist_state();
+                            state.start_new_feed(false, cx);
+                        });
+                    })
+                    .detach();
+                } else {
+                    self.feed_type = FeedType::BoardPins;
+                    self.start_new_feed(false, cx);
+                }
+            }
+            _ => {
+                if matches!(self.feed_type, FeedType::Search | FeedType::SectionPins)
+                    && (self.feed_type != FeedType::Search || !restored_search_ok)
+                {
+                    self.feed_type = self.board_feed_type;
+                }
+                if self.selected_board_id.is_some() {
+                    self.start_new_feed(false, cx);
+                }
+            }
         }
+
+        self.persist_state();
         self.load_active_tab_if_needed(cx);
     }
 
@@ -353,12 +461,33 @@ impl PinterestApp {
         self.cache_offset = 0;
         self.feed_cache_exhausted = false;
         self.has_more = false;
+        self.pending_feed_scroll_restore = None;
+        self.feed_scroll_positions.clear();
+        self.feed_scroll_handle.set_offset(point(px(0.0), px(0.0)));
+        self.feed_last_observed_scroll.set((0.0, 0.0));
         self.active_search_query = None;
         self.repin_feedback = None;
         self.delete_feedback = None;
+        self.cached_board_sections.clear();
+        self.repin_sections_board_id = None;
+        self.repin_sections_loading_board_id = None;
+        self.persisted_selected_section_id = None;
+        self.pending_restore_feed_type = None;
+        self.feed_type = FeedType::BoardPins;
+        self.board_feed_type = FeedType::BoardPins;
 
-        self.repin_board_select =
-            cx.new(|cx| SelectState::new(Vec::new(), None, window, cx).searchable(true));
+        self.repin_board_select.update(cx, |sel, cx| {
+            sel.set_items(Vec::new(), window, cx);
+            sel.set_selected_index(None, window, cx);
+        });
+        self.repin_section_select.update(cx, |sel, cx| {
+            sel.set_items(vec![SectionSelectItem::none_option()], window, cx);
+            sel.set_selected_index(Some(IndexPath::default()), window, cx);
+        });
+        self.add_section_select.update(cx, |sel, cx| {
+            sel.set_items(vec![SectionSelectItem::none_option()], window, cx);
+            sel.set_selected_index(Some(IndexPath::default()), window, cx);
+        });
 
         self.boards_list.update(cx, |list, cx| {
             let delegate = list.delegate_mut();

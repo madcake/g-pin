@@ -123,6 +123,7 @@ pub fn render_pin_actions_and_meta(
     let weak_copy_url = app_entity.downgrade();
     let weak_copy_id = app_entity.downgrade();
     let weak_req_del = app_entity.downgrade();
+    let weak_author = app_entity.downgrade();
     let repin_pin_id = tab.pin.id.clone();
     let delete_pin_id = tab.pin.id.clone();
     let save_pin_id = tab.pin.id.clone();
@@ -137,25 +138,58 @@ pub fn render_pin_actions_and_meta(
     let is_deleting = app.deleting_pin_id.as_deref() == Some(tab.pin.id.as_str());
     let any_deleting = app.deleting_pin_id.is_some();
     let show_delete_btn = can_delete_pin_in_details(app, tab);
+    let has_repin_sections = app
+        .repin_sections_board_id
+        .as_deref()
+        .is_some_and(|bid| app.sections_select_items_for_board(bid).len() > 1);
+    let repin_feedback = app
+        .repin_feedback
+        .as_ref()
+        .filter(|fb| fb.pin_id == tab.pin.id)
+        .cloned();
+    let delete_feedback = app
+        .delete_feedback
+        .as_ref()
+        .filter(|fb| fb.pin_id == tab.pin.id)
+        .cloned();
+    let author_username = tab
+        .pin
+        .author_username
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .map(str::to_string);
+    let author_display = tab.pin.author.clone();
     let repin_btn_id: SharedString = format!("btn-repin-{}", tab.pin.id).into();
     let delete_btn_id: SharedString = format!("btn-delete-pin-{}", tab.pin.id).into();
+    let author_btn_id: SharedString = format!("btn-author-boards-{}", tab.pin.id).into();
 
     div()
         .v_flex()
         .w_full()
         .gap_3()
-        // Выбор доски + кнопка Репин
+        // Выбор доски + поддоски (если есть) + кнопка Репин
         .child(
             div()
                 .h_flex()
+                .flex_wrap()
                 .gap_2()
                 .child(
-                    div().flex_1().min_w_0().child(
+                    div().flex_1().min_w(px(150.0)).child(
                         Select::new(&app.repin_board_select)
                             .small()
                             .placeholder("Выберите доску для репина"),
                     ),
                 )
+                .when(has_repin_sections, |row| {
+                    row.child(
+                        div().flex_1().min_w(px(140.0)).child(
+                            Select::new(&app.repin_section_select)
+                                .small()
+                                .placeholder("Поддоска (необязательно)"),
+                        ),
+                    )
+                })
                 .child(
                     Button::new(repin_btn_id)
                         .danger()
@@ -163,7 +197,7 @@ pub fn render_pin_actions_and_meta(
                         .icon(IconName::Plus)
                         .loading(is_repinning)
                         .disabled(any_repinning || any_deleting)
-                        .tooltip("Сохранить пин на выбранную доску")
+                        .tooltip("Сохранить пин на выбранную доску или поддоску")
                         .label(if is_repinning {
                             "Сохранение..."
                         } else {
@@ -177,6 +211,57 @@ pub fn render_pin_actions_and_meta(
                         }),
                 ),
         )
+        .when_some(repin_feedback, |col, fb| {
+            col.child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_1p5()
+                    .px_2p5()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(if fb.is_error {
+                        cx.theme().danger.opacity(0.45)
+                    } else {
+                        cx.theme().primary.opacity(0.45)
+                    })
+                    .bg(cx.theme().secondary)
+                    .text_xs()
+                    .text_color(if fb.is_error {
+                        cx.theme().danger
+                    } else {
+                        cx.theme().primary
+                    })
+                    .child(
+                        Icon::new(if fb.is_error {
+                            IconName::TriangleAlert
+                        } else {
+                            IconName::Check
+                        })
+                        .xsmall(),
+                    )
+                    .child(fb.message),
+            )
+        })
+        .when_some(delete_feedback, |col, fb| {
+            col.child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_1p5()
+                    .px_2p5()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().danger.opacity(0.45))
+                    .bg(cx.theme().secondary)
+                    .text_xs()
+                    .text_color(cx.theme().danger)
+                    .child(Icon::new(IconName::TriangleAlert).xsmall())
+                    .child(fb.message),
+            )
+        })
         // Действия: Скачать / Копировать фото / В браузере / Копировать URL / Источник / Удалить
         .child(
             div()
@@ -308,20 +393,51 @@ pub fn render_pin_actions_and_meta(
                         .child(format_pin_metadata_line(tab)),
                 )
                 .child(
-                    Button::new("btn-copy-pin-id")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Copy)
-                        .label(format!("ID: {}", copy_pin_id))
-                        .tooltip("Скопировать ID пина")
-                        .on_click(move |_, _, cx| {
-                            copy_text_to_clipboard(
-                                copy_pin_id.clone(),
-                                "ID пина скопирован",
-                                &weak_copy_id,
-                                cx,
-                            );
-                        }),
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .when_some(author_username, |row, username| {
+                            row.child(
+                                Button::new(author_btn_id)
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::LayoutDashboard)
+                                    .label(format!("Доски @{}", username))
+                                    .tooltip(format!(
+                                        "Открыть доски автора {} (@{}) в левой колонке",
+                                        author_display, username
+                                    ))
+                                    .on_click(move |_, window, cx| {
+                                        let u = username.clone();
+                                        let name = author_display.clone();
+                                        _ = weak_author.update(cx, |state, cx| {
+                                            state.open_author_boards(
+                                                &u,
+                                                Some(name.as_str()),
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            )
+                        })
+                        .child(
+                            Button::new("btn-copy-pin-id")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Copy)
+                                .label(format!("ID: {}", copy_pin_id))
+                                .tooltip("Скопировать ID пина")
+                                .on_click(move |_, _, cx| {
+                                    copy_text_to_clipboard(
+                                        copy_pin_id.clone(),
+                                        "ID пина скопирован",
+                                        &weak_copy_id,
+                                        cx,
+                                    );
+                                }),
+                        ),
                 ),
         )
 }
